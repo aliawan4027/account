@@ -463,3 +463,267 @@ table { border-collapse: collapse; }
   .request-row { align-items: flex-start; flex-direction: column; }
   .role-change-control { align-items: flex-start; flex-direction: column; }
 }
+
+@media screen {
+  body { font-size: 15px; }
+  .brand strong { font-size: 17px; }
+  .brand span { font-size: 11px; }
+  .nav-caption { font-size: 10px; }
+  .nav-item { font-size: 14px; }
+  .security-note strong { font-size: 12px; }
+  .security-note div span, .account-copy span { font-size: 10px; }
+  .account-copy strong { font-size: 11px; }
+  .breadcrumb { font-size: 13px; }
+  .role-pill { font-size: 11px; }
+  .topbar-date { font-size: 12px; }
+  .eyebrow, .section-kicker { font-size: 10px; }
+  .page-heading h1 { font-size: clamp(29px, 2.5vw, 36px); }
+  .page-heading p { font-size: 14px; line-height: 1.55; }
+  .month-picker span, .period-mode-picker span, .custom-range-picker label span { font-size: 11px; }
+  .month-picker input, .month-picker select, .period-mode-picker select,
+  .custom-range-picker input, .password-setup-control input { font-size: 13px; }
+  .primary-button, .secondary-button, .print-button { min-height: 40px; font-size: 12px; }
+  .stat-label, .strip-label { font-size: 11px; }
+  .stat-value { font-size: clamp(16px, 1.5vw, 20px); }
+  .summary-strip strong { font-size: 15px; }
+  .panel-heading h2 { font-size: 17px; }
+  .panel-heading p { font-size: 12px; line-height: 1.5; }
+  .filter-control { font-size: 12px; }
+  .filter-control select { font-size: 13px; }
+  .entry-count, .summary-period { font-size: 11px; }
+  .locked-period-banner { font-size: 12px; }
+  .ledger-table th { font-size: 10px; }
+  .ledger-table td { font-size: 12px; }
+  .type-chip { font-size: 10px; }
+  .table-footnote { font-size: 11px; line-height: 1.5; }
+  .category-toggle button { font-size: 11px; }
+  .summary-table th { font-size: 10px; }
+  .summary-table thead tr:nth-child(2) th { font-size: 9px; }
+  .summary-table td, .summary-table .supplier-name-cell { font-size: 11px; }
+  .account-policy-note { font-size: 12px; }
+  .account-create-form label, .role-change-control select { font-size: 12px; }
+  .account-create-form input, .account-create-form select, .role-change-control select { font-size: 13px; }
+  .admin-table th { font-size: 9px; }
+  .admin-table td { font-size: 12px; }
+  .admin-table td small { font-size: 10px; }
+  .danger-button { min-height: 38px; font-size: 11px; }
+  .request-row strong { font-size: 12px; }
+  .request-row span, .admin-empty { font-size: 11px; }
+  .request-status { font-size: 9px; }
+  .admin-table details summary { font-size: 11px; }
+  .audit-diff-table th, .audit-diff-table td { font-size: 11px; }
+  .audit-diff-table thead th { font-size: 9px; }
+  .login-page { min-height: 100vh; min-height: 100svh; }
+  .login-image { min-height: 100vh; min-height: 100svh; padding: clamp(30px, 5vh, 64px) clamp(28px, 6vw, 76px); }
+  .login-image > img { width: min(100%, 680px); max-height: 43vh; }
+  .image-caption { position: relative; bottom: auto; left: auto; width: min(100%, 680px); max-width: 680px; margin: 26px auto 0; }
+  .image-caption h1 { font-size: clamp(34px, 3vw, 46px); }
+  .image-caption p { max-width: 480px; font-size: 14px; }
+  .login-panel { min-height: 100vh; min-height: 100svh; padding: 42px clamp(32px, 7vw, 90px); }
+  .login-form-wrap { width: min(100%, 420px); }
+  .login-kicker { font-size: 10px; }
+  .login-form-wrap h2 { font-size: 38px; }
+  .login-subtitle { font-size: 14px; line-height: 1.55; }
+  .login-form label, .modal-card label { font-size: 13px; }
+  .login-form input, .modal-card input, .modal-card select { height: 48px; font-size: 14px; }
+  .login-button { min-height: 48px; font-size: 14px; }
+  .reset-button { font-size: 13px; }
+  .login-foot { font-size: 11px; }
+  .login-copyright { font-size: 10px; }
+  .form-error, .form-success { font-size: 12px; }
+  .loading-screen, .provision-page { font-size: 14px; }
+  .provision-card h1 { font-size: 23px; }
+  .provision-card p { font-size: 13px; }
+  .modal-heading h2 { font-size: 23px; }
+  .modal-heading p { font-size: 12px; }
+  .amount-side-hint { font-size: 11px; }
+  .modal-card input, .modal-card select { height: 44px; font-size: 14px; }
+  .import-file-name, .modal-note { font-size: 11px; }
+  .import-paste-label textarea { font-size: 12px; }
+  .import-summary strong { font-size: 13px; }
+  .import-summary span { font-size: 10px; }
+  .import-note { font-size: 11px; line-height: 1.5; }
+  .import-errors { font-size: 11px; }
+  .import-table th { font-size: 10px; }
+  .import-table td { font-size: 11px; }
+  .import-more { font-size: 10px; }
+  .page-content p::first-letter, .image-caption p::first-letter,
+  .login-subtitle::first-letter, .notice-bar span::first-letter,
+  .error-bar::first-letter, .form-error::first-letter, .form-success::first-letter,
+  .table-footnote::first-letter, .empty-state h3::first-letter,
+  .empty-state p::first-letter, .ledger-table .description-cell::first-letter {
+    text-transform: uppercase;
+  }
+  .import-summary span { text-transform: none; }
+  .import-summary span::first-letter { text-transform: uppercase; }
+}
+
+@media screen and (max-width: 850px) {
+  .sidebar {
+    position: sticky;
+    inset: auto;
+    top: 0;
+    width: 100%;
+    height: auto;
+    max-height: 82px;
+    min-height: 70px;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 9px 12px;
+    scrollbar-width: thin;
+    box-shadow: 0 3px 12px rgba(13, 42, 46, .12);
+  }
+  .brand { flex: 0 0 auto; justify-content: flex-start; padding: 0 12px 0 0; border-right: 1px solid rgba(255,255,255,.13); }
+  .brand-mark { width: 43px; height: 36px; }
+  .nav-caption, .nav-caption-spaced { display: none; }
+  .nav-item { flex: 0 0 auto; justify-content: flex-start; width: auto; min-height: 42px; height: 42px; margin: 0; padding: 0 11px; font-size: 12px; white-space: nowrap; }
+  .nav-item svg { width: 17px; height: 17px; }
+  .sidebar-bottom { display: flex; flex: 0 0 auto; align-items: center; margin: 0 0 0 auto; }
+  .security-note, .account-copy { display: none; }
+  .account-chip { gap: 7px; padding: 0; border: 0; }
+  .avatar { width: 30px; height: 30px; }
+  .logout-button { display: grid; }
+  .main-content { min-width: 0; margin-left: 0; }
+  .page-content { padding: 28px clamp(20px, 4vw, 34px) 42px; }
+  .topbar { padding-right: clamp(20px, 4vw, 34px); padding-left: clamp(20px, 4vw, 34px); }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .welcome-copy { max-width: 69%; }
+  .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .summary-strip > div:nth-child(3) { border-right: 0; }
+  .summary-strip > div:nth-child(n+4) { border-top: 1px solid #edf1ef; }
+  .table-wrap { overflow: auto; -webkit-overflow-scrolling: touch; }
+  .login-page { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+  .login-image { padding: 32px 25px; }
+  .login-image > img { max-height: 38vh; }
+  .image-caption h1 { font-size: clamp(28px, 4vw, 38px); }
+  .login-panel { padding: 32px 28px; }
+}
+
+@media screen and (max-width: 620px) {
+  .sidebar { max-height: 68px; min-height: 64px; gap: 4px; padding: 7px 9px; }
+  .brand { gap: 7px; padding-right: 9px; }
+  .brand-mark { width: 36px; height: 30px; }
+  .brand strong { font-size: 14px; }
+  .brand span { font-size: 9px; }
+  .nav-item { min-height: 40px; height: 40px; gap: 6px; padding: 0 9px; font-size: 11px; }
+  .nav-item svg { width: 15px; height: 15px; }
+  .avatar { width: 28px; height: 28px; font-size: 11px; }
+  .logout-button { width: 30px; height: 30px; }
+  .topbar { height: 54px; gap: 8px; padding: 0 12px; }
+  .breadcrumb { max-width: calc(100vw - 130px); overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .breadcrumb span { padding: 0 4px; }
+  .topbar-right { flex: 0 0 auto; gap: 7px; }
+  .topbar-date { display: none; }
+  .role-pill { padding: 6px 8px; font-size: 10px; }
+  .page-content { padding: 22px 14px 32px; }
+  .page-heading { gap: 12px; margin-bottom: 17px; }
+  .page-heading h1 { font-size: clamp(27px, 7vw, 33px); }
+  .page-heading p { font-size: 13px; }
+  .heading-actions { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-start; gap: 9px; }
+  .month-picker { flex: 1 1 145px; max-width: none; }
+  .month-picker input, .month-picker select, .period-mode-picker select,
+  .custom-range-picker input { min-height: 42px; font-size: 16px; }
+  .period-mode-picker { flex: 1 1 125px; }
+  .custom-range-picker { gap: 8px; }
+  .password-setup-control { width: 100%; }
+  .password-setup-control input { min-height: 44px; font-size: 16px; }
+  .primary-button, .secondary-button, .print-button { min-height: 44px; padding: 0 11px; font-size: 12px; }
+  .stats-grid { gap: 8px; margin-bottom: 13px; }
+  .stat-card { min-width: 0; min-height: 76px; gap: 8px; padding: 10px; }
+  .stat-icon { width: 32px; height: 32px; }
+  .stat-label { margin-bottom: 5px; font-size: 10px; line-height: 1.35; }
+  .stat-value { overflow: hidden; font-size: clamp(14px, 4vw, 17px); text-overflow: ellipsis; }
+  .welcome-panel { min-height: 250px; }
+  .welcome-copy { max-width: 100%; padding: 21px 18px; }
+  .welcome-copy h2 { font-size: 24px; }
+  .welcome-copy p { max-width: 95%; font-size: 13px; }
+  .welcome-art { width: 64%; opacity: .28; }
+  .quick-grid { grid-template-columns: 1fr; gap: 9px; }
+  .quick-card { min-height: 76px; padding: 13px; }
+  .quick-card strong { font-size: 13px; }
+  .quick-card small { font-size: 11px; }
+  .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-strip > div { min-width: 0; min-height: 62px; padding: 9px 10px; border-top: 1px solid #edf1ef; }
+  .summary-strip > div:nth-child(-n+2) { border-top: 0; }
+  .summary-strip > div:nth-child(3) { border-right: 1px solid #edf1ef; }
+  .summary-strip > div:nth-child(2n) { border-right: 0; }
+  .summary-strip .strip-label { font-size: 10px; }
+  .summary-strip strong { font-size: 14px; }
+  .panel-heading { gap: 12px; padding: 15px 14px 12px; }
+  .panel-heading h2 { font-size: 16px; }
+  .panel-heading p { font-size: 12px; }
+  .panel-actions { flex-wrap: wrap; gap: 7px; }
+  .panel-actions .primary-button, .panel-actions .secondary-button { flex: 1 1 calc(50% - 7px); }
+  .filters-row { gap: 10px; padding: 12px 14px; }
+  .filter-control { gap: 5px; font-size: 11px; }
+  .filter-control select { min-height: 42px; font-size: 15px; }
+  .entry-count { font-size: 11px; }
+  .ledger-table { min-width: 1040px; }
+  .ledger-table th { font-size: 10px; }
+  .ledger-table td { font-size: 12px; }
+  .table-footnote { align-items: flex-start; padding: 11px 13px; font-size: 11px; }
+  .summary-toolbar { gap: 9px; }
+  .category-toggle { max-width: 100%; }
+  .category-toggle button { min-height: 38px; padding: 0 10px; font-size: 11px; }
+  .summary-period { font-size: 11px; }
+  .summary-table { min-width: 690px; }
+  .summary-table th { padding: 9px 8px; font-size: 10px; }
+  .summary-table td, .summary-table .supplier-name-cell { font-size: 11px; }
+  .login-page { display: flex; min-height: 100vh; min-height: 100svh; flex-direction: column; }
+  .login-image { display: flex; min-height: auto; flex: 0 0 auto; gap: 0; padding: 22px 18px 19px; }
+  .login-image > img { width: min(100%, 190px); max-height: 95px; border-radius: 5px; box-shadow: none; }
+  .image-shade { display: none; }
+  .image-caption { width: 100%; max-width: 440px; margin: 14px auto 0; text-align: center; }
+  .image-caption .eyebrow { font-size: 9px; }
+  .image-caption h1 { margin: 7px 0; font-size: clamp(24px, 6vw, 29px); line-height: 1.14; }
+  .image-caption p { margin: 0 auto; font-size: 13px; line-height: 1.45; }
+  .caption-rule, .mobile-logo { display: none; }
+  .login-panel { min-height: auto; flex: 1 0 auto; align-items: center; padding: 22px 22px 68px; }
+  .login-form-wrap { width: min(100%, 440px); margin: 0 auto; }
+  .login-form-wrap h2 { margin-top: 10px; font-size: 32px; }
+  .login-subtitle { margin-bottom: 22px; font-size: 13px; }
+  .login-form { gap: 14px; }
+  .login-form label { font-size: 13px; }
+  .login-form input { height: 48px; font-size: 16px; }
+  .login-button { min-height: 48px; font-size: 14px; }
+  .reset-button { margin-top: 12px; font-size: 13px; }
+  .login-foot { margin-top: 24px; font-size: 11px; }
+  .login-copyright { bottom: 16px; font-size: 10px; text-align: center; }
+  .form-grid { grid-template-columns: 1fr; }
+  .form-grid .wide { grid-column: auto; }
+  .modal-backdrop { align-items: flex-end; padding: 0; }
+  .modal-card { width: 100%; max-height: 93vh; max-height: 93dvh; padding: 20px 16px; border-radius: 14px 14px 0 0; }
+  .modal-heading h2 { font-size: 21px; }
+  .modal-heading p { font-size: 12px; line-height: 1.5; }
+  .modal-card label { font-size: 12px; }
+  .modal-card input, .modal-card select { height: 44px; font-size: 16px; }
+  .modal-actions { flex-wrap: wrap; }
+  .modal-note { flex-basis: 100%; margin-bottom: 4px; font-size: 10px; }
+  .import-controls { grid-template-columns: minmax(0, 1fr); }
+  .import-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .import-summary strong { font-size: 12px; }
+  .import-summary span { font-size: 10px; }
+  .import-table-wrap { max-height: 32vh; }
+  .import-table { min-width: 900px; }
+  .account-admin-header { gap: 12px; padding: 13px 15px; }
+  .account-admin-content { padding: 20px 12px 30px; }
+  .account-create-form { grid-template-columns: minmax(0, 1fr); padding: 0 13px 16px; }
+  .admin-table { min-width: 760px; }
+  .audit-table { min-width: 1080px; }
+  .request-row { align-items: flex-start; flex-direction: column; }
+  .role-change-control { align-items: flex-start; flex-direction: column; }
+}
+
+@media screen and (max-width: 380px) {
+  .brand > div:nth-child(2) { display: none; }
+  .brand { padding-right: 7px; }
+  .nav-item { gap: 5px; padding: 0 8px; font-size: 10px; }
+  .page-content { padding-right: 11px; padding-left: 11px; }
+  .stat-card { gap: 6px; padding: 8px; }
+  .stat-icon { width: 28px; height: 28px; }
+  .stat-value { font-size: 14px; }
+  .login-panel { padding-right: 18px; padding-left: 18px; }
+}
