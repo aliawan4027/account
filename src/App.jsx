@@ -230,28 +230,28 @@ export default function App() {
     if (role !== "admin") {
       stops.push(onSnapshot(collection(db, "suppliers"), (snapshot) => {
         setSuppliers(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Supplier list: ${errorMessage(error)}`)));
       stops.push(onSnapshot(collection(db, "entries"), (snapshot) => {
         setEntries(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })).filter((item) => item.deleted !== true));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Ledger entries: ${errorMessage(error)}`)));
       stops.push(onSnapshot(collection(db, "periods"), (snapshot) => {
         setPeriods(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Month locks: ${errorMessage(error)}`)));
     }
     if (ACCOUNT_ROLES.has(role)) {
       stops.push(onSnapshot(collection(db, "users"), (snapshot) => {
         setManagedUsers(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
           .sort((a, b) => (a.email || "").localeCompare(b.email || "")));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Account list: ${errorMessage(error)}`)));
       stops.push(onSnapshot(collection(db, "userChangeRequests"), (snapshot) => {
         setUserChangeRequests(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
           .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Account requests: ${errorMessage(error)}`)));
     }
     if (AUDIT_ROLES.has(role)) {
       stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), limit(100)), (snapshot) => {
         setAuditLogs(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-      }, (error) => setDataError(errorMessage(error))));
+      }, (error) => setDataError(`Audit log: ${errorMessage(error)}`)));
     }
     return () => stops.forEach((stop) => stop());
   }, [user, role]);
@@ -633,10 +633,154 @@ function AccountAdministrationPage({ currentUid, role, users, requests, onReques
   </>;
 }
 
+const AUDIT_FIELD_LABELS = {
+  supplier: "Supplier",
+  date: "Transaction date",
+  type: "Transaction type",
+  ref: "Reference",
+  projectCode: "Project code",
+  poNumber: "Purchase order",
+  description: "Description",
+  debit: "Expense amount",
+  credit: "Payment amount",
+  deleted: "Ledger status",
+  name: "Supplier name",
+  category: "Supplier group",
+  email: "Email address",
+  role: "Access role",
+  active: "App access",
+  month: "Reporting month",
+  locked: "Month status",
+  lockedByEmail: "Locked by",
+  lockedAt: "Locked at",
+  unlockedByEmail: "Unlocked by",
+  unlockedAt: "Unlocked at",
+  targetEmail: "Account",
+  action: "Requested change",
+  targetRole: "Requested role",
+  status: "Request status",
+  requestedByEmail: "Requested by",
+  requiredApprovals: "Approvals required",
+  approvals: "Approvals received",
+};
+const AUDIT_FIELDS = {
+  entries: ["supplier", "date", "type", "ref", "projectCode", "poNumber", "description", "debit", "credit", "deleted"],
+  suppliers: ["name", "category"],
+  users: ["email", "role", "active"],
+  periods: ["month", "locked", "lockedByEmail", "lockedAt", "unlockedByEmail", "unlockedAt"],
+  userChangeRequests: ["targetEmail", "action", "targetRole", "status", "requestedByEmail", "requiredApprovals", "approvals"],
+};
+const AUDIT_METADATA_FIELDS = new Set([
+  "auditEventId", "createdBy", "createdByEmail", "createdAt", "updatedBy", "updatedByEmail", "updatedAt",
+  "authCreatedBy", "authCreatedAt", "provisioningRequestId", "accessChangeRequestId", "targetUid", "requestedBy",
+]);
+
+function auditTimestamp(value) {
+  if (value?.toDate) return value.toDate();
+  if (value instanceof Date) return value;
+  if (value && typeof value === "object" && Number.isFinite(value.seconds)) return new Date(value.seconds * 1000);
+  if (typeof value === "string" || typeof value === "number") {
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? null : date;
+  }
+  return null;
+}
+function auditValuesEqual(left, right) {
+  const normalize = (value) => {
+    if (value?.toMillis) return { timestamp: value.toMillis() };
+    if (value instanceof Date) return { timestamp: value.valueOf() };
+    if (Array.isArray(value)) return value.map(normalize);
+    if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, normalize(value[key])]));
+    return value;
+  };
+  return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
+}
+function auditActionLabel(item) {
+  if (item.collection === "entries") return ({ create: "Entry added", update: "Entry updated", delete: "Entry removed" })[item.action] || "Entry changed";
+  if (item.collection === "suppliers") return "Supplier added";
+  if (item.collection === "periods") return item.action === "unlock" ? "Month unlocked" : "Month locked";
+  if (item.collection === "users") return ({ create: "Account created", "role-change": "Access role changed", "revoke-access": "App access revoked" })[item.action] || "Account changed";
+  if (item.collection === "userChangeRequests") {
+    if (item.action === "create") return "Account change requested";
+    if (item.action === "provision-login") return "Login created";
+    if (item.after?.status === "approved") return "Second approval recorded";
+    if (item.after?.status === "ready") return "Login setup completed";
+    if (item.after?.status === "completed") return "Account setup completed";
+    return "Account request updated";
+  }
+  return "Record changed";
+}
+function auditRecordLabel(item) {
+  const data = item.after || item.before || {};
+  if (item.collection === "entries") {
+    const amount = Number(data.debit || 0) > 0
+      ? `Expense ${CURRENCY.format(Number(data.debit))}`
+      : Number(data.credit || 0) > 0 ? `Payment ${CURRENCY.format(Number(data.credit))}` : "";
+    return [data.supplier || "Supplier entry", data.date ? formatDate(data.date) : "", amount, data.ref ? `Ref ${data.ref}` : "", data.description || ""]
+      .filter(Boolean).join(" · ");
+  }
+  if (item.collection === "users") return data.email || item.actorEmail || "User account";
+  if (item.collection === "suppliers") return data.name || "Supplier";
+  if (item.collection === "periods") return auditValueLabel("month", data.month || item.documentId);
+  if (item.collection === "userChangeRequests") return data.targetEmail || data.requestedByEmail || "Account request";
+  return item.collection || "Record";
+}
+function auditStatusLabel(value) {
+  return ({
+    pending: "Waiting for second approval",
+    approved: "Approved; waiting for password setup",
+    ready: "Login created; waiting for first sign-in",
+    completed: "Complete",
+  })[value] || value;
+}
+function auditValueLabel(field, value) {
+  if (value == null || value === "") return "Not set";
+  if (field === "role" || field === "targetRole") return ROLE_LABELS[value] || value;
+  if (field === "active") return value ? "Active" : "App access revoked";
+  if (field === "locked") return value ? "Locked" : "Open for changes";
+  if (field === "deleted") return value ? "Removed from ledger" : "In ledger";
+  if (field === "status") return auditStatusLabel(value);
+  if (field === "action") return ({ create: "Create account", role: "Change access role", delete: "Revoke app access" })[value] || value;
+  if (field === "type") return value === "EXPENSE" ? "Expense" : value === "PAYMENT" ? "Payment" : value;
+  if (field === "category") return CATEGORY_LABELS[value] || value;
+  if (field === "date") return /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : value;
+  if (field === "month" && /^\d{4}-\d{2}$/.test(value)) {
+    const [year, month] = value.split("-").map(Number);
+    return new Intl.DateTimeFormat("en-AU", { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
+  }
+  if (field === "debit" || field === "credit") return CURRENCY.format(Number(value));
+  if (field === "requiredApprovals") return `${value} authorized people`;
+  if (field === "approvals" && Array.isArray(value)) {
+    const people = value.map((approval) => `${approval.email || "Authorized person"}${approval.role ? ` (${ROLE_LABELS[approval.role] || approval.role})` : ""}`);
+    return `${value.length} of 2${people.length ? ` — ${people.join(", ")}` : ""}`;
+  }
+  if (field.endsWith("At")) {
+    const date = auditTimestamp(value);
+    if (date) return new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(date);
+  }
+  if (typeof value === "object") return "Details recorded";
+  return String(value);
+}
+function auditChangedFields(item) {
+  const before = item.before && typeof item.before === "object" ? item.before : {};
+  const after = item.after && typeof item.after === "object" ? item.after : {};
+  const fields = AUDIT_FIELDS[item.collection] || [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((key) => !AUDIT_METADATA_FIELDS.has(key));
+  return fields.filter((field) => Object.hasOwn(before, field) || Object.hasOwn(after, field))
+    .filter((field) => !auditValuesEqual(before[field], after[field]))
+    .map((field) => ({ field, label: AUDIT_FIELD_LABELS[field] || field, before: before[field], after: after[field] }));
+}
+function AuditDetails({ item }) {
+  const changes = auditChangedFields(item);
+  return <details className="audit-details"><summary>View before and after</summary>
+    {changes.length ? <div className="audit-diff-wrap"><table className="audit-diff-table"><thead><tr><th>Information</th><th>Before</th><th>After</th></tr></thead><tbody>{changes.map((change) => <tr key={change.field}><th scope="row">{change.label}</th><td>{item.before == null ? "No previous record" : auditValueLabel(change.field, change.before)}</td><td>{item.after == null ? "No record" : auditValueLabel(change.field, change.after)}</td></tr>)}</tbody></table></div>
+      : <p className="audit-no-details">No readable before-and-after details were saved for this event.</p>}
+  </details>;
+}
+
 function AuditLogPage({ auditLogs }) {
   return <>
     <div className="page-heading"><div><div className="eyebrow dark">AUDIT LOG</div><h1>Audit Log</h1><p>Recent changes, account actions, and period locks recorded by Firebase.</p></div></div>
-    <section className="panel account-panel"><div className="panel-heading"><div><h2>Latest audit events</h2><p>Audit documents are append-only from the web application.</p></div><span className="panel-count">Showing latest {auditLogs.length}</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{auditLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || item.actorUid || "System"}</td><td><span className="request-status completed">{item.action}</span></td><td>{item.collection}/{item.documentId}</td><td><details><summary>Before / after</summary><pre>{JSON.stringify({ before: item.before, after: item.after }, null, 2)}</pre></details></td></tr>)}</tbody></table></div></section>
+    <section className="panel account-panel"><div className="panel-heading"><div><h2>Latest audit events</h2><p>Changes are recorded in plain language. Audit documents cannot be edited or deleted in the app.</p></div><span className="panel-count">Showing latest {auditLogs.length}</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{auditLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || "System"}</td><td><span className="request-status completed">{auditActionLabel(item)}</span></td><td>{auditRecordLabel(item)}</td><td><AuditDetails item={item} /></td></tr>)}</tbody></table></div></section>
   </>;
 }
 

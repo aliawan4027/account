@@ -245,8 +245,18 @@ table { border-collapse: collapse; }
 .request-status { display: inline-flex; padding: 4px 7px; border-radius: 5px; color: #59756d; background: #eef5f1; font-size: 8px; font-weight: 700; text-transform: uppercase; }
 .request-status.failed { color: #a45e50; background: #fff1eb; }
 .admin-table details summary { color: #4d7971; cursor: pointer; font-size: 9px; }
-.admin-table details pre { max-width: 430px; max-height: 260px; overflow: auto; margin: 8px 0 0; padding: 9px; border-radius: 5px; color: #42605d; background: #f5f8f6; font-size: 8px; white-space: pre-wrap; }
-.audit-table { min-width: 900px; }
+.audit-table { min-width: 1080px; }
+.audit-table > tbody > tr > td { vertical-align: top; }
+.audit-details { min-width: 150px; }
+.audit-details > summary { display: inline-block; margin-top: 2px; font-weight: 600; }
+.audit-diff-wrap { max-width: min(680px, 58vw); overflow: auto; margin-top: 9px; border: 1px solid #e5eeea; border-radius: 7px; background: #fbfcfb; }
+.audit-diff-table { width: 100%; min-width: 510px; border-collapse: collapse; }
+.audit-diff-table th, .audit-diff-table td { padding: 8px 10px; border-bottom: 1px solid #eaf0ed; color: #526567; font-size: 9px; text-align: left; vertical-align: top; }
+.audit-diff-table thead th { color: #81928e; background: #f5f8f6; font-size: 8px; letter-spacing: .04em; text-transform: uppercase; }
+.audit-diff-table tbody th { width: 145px; color: #39575a; font-weight: 600; }
+.audit-diff-table td { max-width: 240px; overflow-wrap: anywhere; white-space: normal; }
+.audit-diff-table tr:last-child th, .audit-diff-table tr:last-child td { border-bottom: 0; }
+.audit-no-details { margin: 8px 0 0; color: #849390; font-size: 9px; }
 
 .login-page { display: grid; min-height: 100vh; grid-template-columns: 1.06fr .94fr; background: #fff; }
 .login-image { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; min-height: 100vh; padding: 7vh 6%; background: #0d3440; }
