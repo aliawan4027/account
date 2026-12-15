@@ -101,23 +101,17 @@ function formatAmount(value) {
 }
 function normalized(value) { return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-AU"); }
 function isLikelyDuplicate(left, right) {
-  if (left.category !== right.category || normalized(left.supplier) !== normalized(right.supplier) || left.type !== right.type) return false;
-  const leftRef = normalized(left.ref); const rightRef = normalized(right.ref);
-  // A supplier can reuse a monthly statement reference; only flag it when the
-  // reference and transaction date both match.
-  if (leftRef && rightRef && leftRef === rightRef && left.date === right.date) return true;
-  if (left.date !== right.date || Number(left.debit || 0) !== Number(right.debit || 0) || Number(left.credit || 0) !== Number(right.credit || 0)) return false;
-  const leftPo = normalized(left.poNumber); const rightPo = normalized(right.poNumber);
-  const leftDescription = normalized(left.description); const rightDescription = normalized(right.description);
-  return (leftPo && rightPo && leftPo === rightPo)
-    || (leftDescription && rightDescription && leftDescription === rightDescription)
-    || (!leftRef && !rightRef && !leftPo && !rightPo && !leftDescription && !rightDescription);
+  if (left.category !== right.category || normalized(left.supplier) !== normalized(right.supplier)) return false;
+  return ["ref", "projectCode", "poNumber"].some((field) => {
+    const leftValue = normalized(left[field]);
+    return leftValue && leftValue === normalized(right[field]);
+  });
 }
 function findDuplicate(entries, candidate, ignoredId = "") {
   return entries.find((entry) => entry.id !== ignoredId && isLikelyDuplicate(candidate, entry));
 }
 function duplicateMessage(entry) {
-  return `Possible duplicate for ${entry.supplier}. Check the supplier reference, date, and amount before saving.`;
+  return `Possible duplicate for ${entry.supplier}. REF, Project Code, and PO # must be unique; date, amount, and description may repeat.`;
 }
 function errorMessage(error) {
   const code = error?.code || "";
