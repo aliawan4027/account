@@ -100,18 +100,17 @@ function formatAmount(value) {
   return amount < 0 ? `(${CURRENCY.format(Math.abs(amount))})` : CURRENCY.format(amount);
 }
 function normalized(value) { return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-AU"); }
+function normalizedReference(value) { return normalized(value).replace(/[\s-]/g, ""); }
 function isLikelyDuplicate(left, right) {
-  if (left.category !== right.category || normalized(left.supplier) !== normalized(right.supplier)) return false;
-  return ["ref", "projectCode", "poNumber"].some((field) => {
-    const leftValue = normalized(left[field]);
-    return leftValue && leftValue === normalized(right[field]);
-  });
+  if (left.category !== right.category || normalized(left.supplier) !== normalized(right.supplier) || left.type !== right.type) return false;
+  const reference = normalizedReference(left.ref);
+  return Boolean(reference && reference === normalizedReference(right.ref));
 }
 function findDuplicate(entries, candidate, ignoredId = "") {
   return entries.find((entry) => entry.id !== ignoredId && isLikelyDuplicate(candidate, entry));
 }
 function duplicateMessage(entry) {
-  return `Possible duplicate for ${entry.supplier}. REF, Project Code, and PO # must be unique; date, amount, and description may repeat.`;
+  return `Invoice/reference ${entry.ref} already exists for ${entry.supplier}. Project Code, PO #, date, amount, and description may repeat.`;
 }
 function errorMessage(error) {
   const code = error?.code || "";
@@ -322,7 +321,7 @@ export default function App() {
     setEditingEntry(null);
   }
   async function importEntries(rows, supplier) {
-    const staged = rows.map((row) => ({ ...row, category, supplier }));
+    const staged = rows.map(({ sourceBalance, ...row }) => ({ ...row, category, supplier }));
     const seen = [];
     for (const row of staged) {
       if (findDuplicate(entries, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
@@ -1006,10 +1005,10 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
       <form onSubmit={submit}>
         <div className="import-controls">
           <label>Supplier<select required value={supplier} onChange={(event) => setSupplier(event.target.value)}>{suppliers.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
-          <label>Choose a CSV, TSV, or text file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} /></label>
+          <label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} /></label>
         </div>
         {fileName && <div className="import-file-name">Loaded: {fileName}</div>}
-        <label className="import-paste-label">Or paste tab-delimited rows<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="8" placeholder={'DATE\tTYPE\tREF\tPROJECT CODE\tPO #\tDESCRIPTION\tDEBIT\tCREDIT\n19-Apr-25\tEXPENSE\tINV-0011\t\t\tSD24-B\t1731.40\t'} /></label>
+        <label className="import-paste-label">Or paste rows copied from Excel / a table<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="8" placeholder={'DATE\tTYPE\tREF\tPROJECT CODE\tPO #\tDESCRIPTION\tDEBIT\tCREDIT\tBALANCE\n19-Apr-25\tEXPENSE\tINV-0011\t24351\tPO 1234\tSupplier delivery\t1731.40\t\t(1731.40)'} /></label>
         {text.trim() && <div className="import-preview">
           <div className="import-summary">
             <div><strong>{parsed.rows.length}</strong><span>ready to import</span></div>
@@ -1018,9 +1017,12 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
             <div><strong>{CURRENCY.format(debitTotal)}</strong><span>debits</span></div>
             <div><strong>{CURRENCY.format(creditTotal)}</strong><span>credits</span></div>
           </div>
-          {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} PAYMENT row(s) with a negative debit value will be recorded as positive credits.</p>}
+          <p className="import-note">Duplicate check uses REF only (for the same supplier and transaction type). Project Code and PO # may repeat. Source BALANCE is shown for review; the app recalculates balances.</p>
+          {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} negative DEBIT value(s) will be recorded as positive PAYMENT credits.</p>}
+          {parsed.convertedExpenses > 0 && <p className="import-note">{parsed.convertedExpenses} negative CREDIT value(s) will be recorded as positive EXPENSE debits.</p>}
+          {parsed.reclassifiedRows > 0 && <p className="import-note">{parsed.reclassifiedRows} row(s) will use the transaction type indicated by the DEBIT/CREDIT columns.</p>}
           {parsed.errors.length > 0 && <ul className="import-errors">{parsed.errors.slice(0, 5).map((item) => <li key={item}>{item}</li>)}{parsed.errors.length > 5 && <li>And {parsed.errors.length - 5} more errors.</li>}</ul>}
-          {parsed.rows.length > 0 && <div className="import-table-wrap"><table className="import-table"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Description</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead><tbody>{parsed.rows.slice(0, 8).map((row, index) => <tr key={`${row.date}-${index}`}><td>{formatDate(row.date)}</td><td>{row.type}</td><td>{row.ref || "—"}</td><td>{row.description || "—"}</td><td className="num">{row.debit ? CURRENCY.format(row.debit) : "—"}</td><td className="num">{row.credit ? CURRENCY.format(row.credit) : "—"}</td></tr>)}</tbody></table>{parsed.rows.length > 8 && <p className="import-more">Showing 8 of {parsed.rows.length} rows.</p>}</div>}
+          {parsed.rows.length > 0 && <div className="import-table-wrap"><table className="import-table"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Project code</th><th>PO #</th><th>Description</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Source balance</th></tr></thead><tbody>{parsed.rows.slice(0, 8).map((row, index) => <tr key={`${row.date}-${index}`}><td>{formatDate(row.date)}</td><td>{row.type}</td><td>{row.ref || "—"}</td><td>{row.projectCode || "—"}</td><td>{row.poNumber || "—"}</td><td>{row.description || "—"}</td><td className="num">{row.debit ? CURRENCY.format(row.debit) : "—"}</td><td className="num">{row.credit ? CURRENCY.format(row.credit) : "—"}</td><td className="num">{row.sourceBalance || "—"}</td></tr>)}</tbody></table>{parsed.rows.length > 8 && <p className="import-more">Showing 8 of {parsed.rows.length} rows.</p>}</div>}
         </div>}
         {error && <div className="form-error modal-error">{error}</div>}
         <div className="modal-actions"><span className="modal-note"><Icon name="lock" />Saved as new entries; records cannot be deleted.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy || !parsed.rows.length || parsed.errors.length > 0 || !supplier}>{busy ? "Saving…" : `Import ${parsed.rows.length} ${parsed.rows.length === 1 ? "entry" : "entries"}`}</button></div>
@@ -1030,7 +1032,7 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
 }
 
 function parseLedgerText(text) {
-  const empty = { rows: [], skippedZero: 0, convertedPayments: 0, errors: [] };
+  const empty = { rows: [], skippedZero: 0, convertedPayments: 0, convertedExpenses: 0, reclassifiedRows: 0, errors: [] };
   if (!text.trim()) return empty;
   const firstLine = text.split(/\r?\n/).find((line) => line.trim()) || "";
   const delimiter = firstLine.includes("\t") ? "\t" : firstLine.includes("|") ? "|" : ",";
@@ -1051,6 +1053,7 @@ function parseLedgerText(text) {
   const projectColumn = column("PROJECTCODE");
   const poColumn = column("PO", "PONUMBER");
   const descriptionColumn = column("DESCRIPTION");
+  const balanceColumn = column("BALANCE", "RUNNINGBALANCE");
   const result = { ...empty };
   const cell = (cells, index) => index < 0 ? "" : (cells[index] || "").trim();
   for (let rowIndex = headerRow + 1; rowIndex < table.length; rowIndex += 1) {
@@ -1064,6 +1067,7 @@ function parseLedgerText(text) {
     const projectCode = cell(cells, projectColumn);
     const poNumber = cell(cells, poColumn);
     const description = cell(cells, descriptionColumn);
+    const sourceBalance = cell(cells, balanceColumn);
     if (!dateText && !typeText && !debitText && !creditText && !ref && !projectCode && !poNumber && !description) continue;
     const lineNumber = rowIndex + 1;
     try {
@@ -1072,24 +1076,17 @@ function parseLedgerText(text) {
       if (!["EXPENSE", "PAYMENT"].includes(typeText)) throw new Error(`Unsupported type “${typeText}”.`);
       const debitValue = parseLedgerMoney(debitText);
       const creditValue = parseLedgerMoney(creditText);
-      if (typeText === "EXPENSE") {
-        if (debitValue === 0 && creditValue === 0) { result.skippedZero += 1; continue; }
-        if (debitValue <= 0 || creditValue !== 0) throw new Error("EXPENSE rows must have a positive DEBIT and no CREDIT.");
-        result.rows.push({ date, type: typeText, ref, projectCode, poNumber, description, debit: debitValue, credit: 0 });
-      } else {
-        if (creditValue > 0 && debitValue === 0) {
-          result.rows.push({ date, type: typeText, ref, projectCode, poNumber, description, debit: 0, credit: creditValue });
-        } else if (debitValue < 0 && creditValue === 0) {
-          result.rows.push({ date, type: typeText, ref, projectCode, poNumber, description, debit: 0, credit: Math.abs(debitValue) });
-          result.convertedPayments += 1;
-        } else if (debitValue === 0 && creditValue === 0) {
-          result.skippedZero += 1;
-        } else {
-          throw new Error("PAYMENT rows must have a positive CREDIT (or a negative DEBIT) only.");
-        }
-      }
-      const amount = typeText === "EXPENSE" ? debitValue : (creditValue || Math.abs(debitValue));
+      if (debitValue !== 0 && creditValue !== 0) throw new Error("Enter an amount in DEBIT or CREDIT, not both.");
+      if (debitValue === 0 && creditValue === 0) { result.skippedZero += 1; continue; }
+      const actualType = debitValue > 0 || creditValue < 0 ? "EXPENSE" : "PAYMENT";
+      const debit = actualType === "EXPENSE" ? Math.abs(debitValue || creditValue) : 0;
+      const credit = actualType === "PAYMENT" ? Math.abs(creditValue || debitValue) : 0;
+      if (debitValue < 0) result.convertedPayments += 1;
+      if (creditValue < 0) result.convertedExpenses += 1;
+      if (actualType !== typeText) result.reclassifiedRows += 1;
+      const amount = actualType === "EXPENSE" ? debit : credit;
       if (amount > 999999999) throw new Error("Amount exceeds the supported limit.");
+      result.rows.push({ date, type: actualType, ref, projectCode, poNumber, description, debit, credit, sourceBalance });
     } catch (problem) {
       result.errors.push(`Row ${lineNumber}: ${problem.message}`);
     }
@@ -1121,7 +1118,7 @@ function parseDelimitedText(text, delimiter) {
     if (delimiter === "|" && clean[0] === "") clean.shift();
     if (delimiter === "|" && clean[clean.length - 1] === "") clean.pop();
     return clean;
-  });
+  }).filter((cells) => !(delimiter === "|" && cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))));
 }
 
 function parseLedgerMoney(value) {
