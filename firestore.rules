@@ -1,0 +1,308 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function profileExists(uid) { return exists(/databases/$(database)/documents/users/$(uid)); }
+    function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function activeProfile() { return signedIn() && profileExists(request.auth.uid) && myProfile().get('active', true) == true; }
+    function role() { return myProfile().role; }
+    function canReadFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']; }
+    function canEditFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo']; }
+    function canManageAccounts() { return activeProfile() && role() in ['admin', 'ceo_director', 'cfo']; }
+    function canManagePeriods() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
+    function canReadAudit() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
+    function protectedAccount(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.role in ['ceo_director', 'cfo'];
+    }
+    function isOpenPeriod(periodId) {
+      return !exists(/databases/$(database)/documents/periods/$(periodId))
+        || get(/databases/$(database)/documents/periods/$(periodId)).data.locked != true;
+    }
+    function auditMatches(id, collectionName, documentId, action, beforeData, afterData) {
+      let auditPath = /databases/$(database)/documents/auditLogs/$(id);
+      return existsAfter(auditPath)
+        && getAfter(auditPath).data.collection == collectionName
+        && getAfter(auditPath).data.documentId == documentId
+        && getAfter(auditPath).data.action == action
+        && getAfter(auditPath).data.actorUid == request.auth.uid
+        && getAfter(auditPath).data.before == beforeData
+        && getAfter(auditPath).data.after == afterData;
+    }
+    function appendOnlyAudit() {
+      return request.resource.data.keys().hasOnly([
+          'collection', 'documentId', 'action', 'actorUid', 'actorEmail',
+          'before', 'after', 'occurredAt', 'requestedBy', 'approvals'
+        ])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorEmail == request.auth.token.email
+        && request.resource.data.occurredAt is timestamp;
+    }
+    function validEntry(data) {
+      return data.keys().hasOnly([
+          'category', 'supplier', 'supplierId', 'date', 'periodKey', 'type', 'ref',
+          'projectCode', 'poNumber', 'description', 'debit', 'credit', 'createdBy',
+          'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt',
+          'auditEventId', 'deleted'
+        ])
+        && data.category in ['frequent', 'occasional']
+        && data.supplier is string && data.supplier.size() > 0 && data.supplier.size() <= 100
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.periodKey == data.date[0:7]
+        && data.type in ['EXPENSE', 'PAYMENT']
+        && data.debit is number && data.credit is number
+        && data.debit >= 0 && data.credit >= 0
+        && data.debit <= 999999999 && data.credit <= 999999999
+        && ((data.debit > 0 && data.credit == 0 && data.type == 'EXPENSE')
+          || (data.credit > 0 && data.debit == 0 && data.type == 'PAYMENT'))
+        && data.ref is string && data.ref.size() <= 80
+        && data.projectCode is string && data.projectCode.size() <= 40
+        && data.poNumber is string && data.poNumber.size() <= 40
+        && data.description is string && data.description.size() <= 200
+        && data.createdBy is string && data.updatedBy == request.auth.uid
+        && data.updatedByEmail == request.auth.token.email
+        && data.auditEventId is string;
+    }
+    function validApproval(oldData, newData) {
+      return oldData.status == 'pending'
+        && newData.status in ['pending', 'approved', 'completed']
+        && newData.action == oldData.action
+        && newData.targetEmail == oldData.targetEmail
+        && newData.targetRole == oldData.targetRole
+        && newData.requestedBy == oldData.requestedBy
+        && newData.approvals.size() == oldData.approvals.size() + 1
+        && newData.approvals.size() == 2
+        && newData.approvals[0].uid == oldData.requestedBy
+        && newData.approvals[0] == oldData.approvals[0]
+        && newData.approvals[1].uid == request.auth.uid
+        && newData.approvals[1].email == request.auth.token.email
+        && newData.approvals[1].approvedAt is timestamp
+        && newData.approvals[0].uid != newData.approvals[1].uid
+        && newData.approvals[1].role in ['admin', 'ceo_director', 'cfo']
+        && newData.approvals[1].role == role()
+        && canManageAccounts()
+        && newData.updatedBy == request.auth.uid
+        && newData.updatedByEmail == request.auth.token.email
+        && newData.auditEventId is string
+        && (oldData.action == 'create' || !protectedAccount(oldData.targetUid));
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || canManageAccounts());
+      allow list: if canManageAccounts();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'email', 'role', 'active', 'createdBy', 'createdAt', 'updatedBy',
+          'updatedByEmail', 'updatedAt', 'auditEventId', 'provisioningRequestId'
+        ])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp
+        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+        && request.resource.data.active == true
+        && request.resource.data.provisioningRequestId is string
+        && request.resource.data.createdBy == getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.requestedBy
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.status == 'completed'
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.targetEmail == request.auth.token.email.lower()
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.targetUid == uid
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.targetRole == request.resource.data.role
+        && request.resource.data.auditEventId is string
+        && auditMatches(request.resource.data.auditEventId, 'users', uid, 'create', null, request.resource.data);
+      allow update: if canManageAccounts() && resource.data.get('active', true) != false
+        && !(resource.data.role in ['ceo_director', 'cfo'])
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+        && request.resource.data.active in [true, false]
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedByEmail == request.auth.token.email
+        && request.resource.data.auditEventId is string
+        && request.resource.data.accessChangeRequestId is string
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.accessChangeRequestId)).data.status == 'completed'
+        && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.accessChangeRequestId)).data.targetUid == uid
+        && (request.resource.data.active == false
+          ? getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.accessChangeRequestId)).data.action == 'delete'
+          : getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.accessChangeRequestId)).data.action == 'role'
+            && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.accessChangeRequestId)).data.targetRole == request.resource.data.role)
+        && auditMatches(request.resource.data.auditEventId, 'users', uid,
+          request.resource.data.active == false ? 'revoke-access' : 'role-change', resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    match /entries/{entryId} {
+      allow read: if canReadFinance();
+      allow create: if canEditFinance() && validEntry(request.resource.data)
+        && request.resource.data.get('deleted', false) != true
+        && isOpenPeriod(request.resource.data.periodKey)
+        && request.resource.data.auditEventId is string
+        && auditMatches(request.resource.data.auditEventId, 'entries', entryId, 'create', null, request.resource.data);
+      allow update: if canEditFinance() && validEntry(request.resource.data)
+        && resource.data.get('deleted', false) != true
+        && isOpenPeriod(resource.data.periodKey) && isOpenPeriod(request.resource.data.periodKey)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.deleted in [true, false]
+        && request.resource.data.auditEventId is string
+        && auditMatches(request.resource.data.auditEventId, 'entries', entryId,
+          request.resource.data.deleted == true ? 'delete' : 'update', resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    match /suppliers/{supplierId} {
+      allow read: if canReadFinance();
+      allow create: if canEditFinance()
+        && request.resource.data.keys().hasOnly([
+          'category', 'name', 'isCustom', 'createdBy', 'createdByEmail', 'updatedBy',
+          'updatedByEmail', 'auditEventId', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.category in ['frequent', 'occasional']
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.isCustom == true
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedByEmail == request.auth.token.email
+        && auditMatches(request.resource.data.auditEventId, 'suppliers', supplierId, 'create', null, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /periods/{periodId} {
+      allow read: if canReadFinance();
+      allow create, update: if canManagePeriods()
+        && request.resource.data.keys().hasOnly([
+          'month', 'locked', 'createdBy', 'createdAt', 'updatedBy', 'updatedByEmail',
+          'updatedAt', 'auditEventId', 'lockedBy', 'lockedByEmail', 'lockedAt',
+          'unlockedBy', 'unlockedByEmail', 'unlockedAt'
+        ])
+        && request.resource.data.month == periodId
+        && request.resource.data.locked is bool
+        && (request.method == 'create'
+          ? request.resource.data.createdBy == request.auth.uid && request.resource.data.createdAt is timestamp
+          : request.resource.data.createdBy == resource.data.createdBy && request.resource.data.createdAt == resource.data.createdAt)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedByEmail == request.auth.token.email
+        && request.resource.data.auditEventId is string
+        && (request.resource.data.locked == true
+          ? auditMatches(request.resource.data.auditEventId, 'periods', periodId, 'lock', request.method == 'create' ? null : resource.data, request.resource.data)
+          : auditMatches(request.resource.data.auditEventId, 'periods', periodId, 'unlock', request.method == 'create' ? null : resource.data, request.resource.data));
+      allow delete: if false;
+    }
+
+    match /auditLogs/{auditId} {
+      allow read: if canReadAudit();
+      allow create: if signedIn() && appendOnlyAudit() && (
+        (request.resource.data.collection == 'entries'
+          && existsAfter(/databases/$(database)/documents/entries/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/entries/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/entries/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['create', 'update', 'delete']
+          && canEditFinance())
+        || (request.resource.data.collection == 'suppliers'
+          && existsAfter(/databases/$(database)/documents/suppliers/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/suppliers/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/suppliers/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action == 'create' && canEditFinance())
+        || (request.resource.data.collection == 'periods'
+          && existsAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['lock', 'unlock'] && canManagePeriods())
+        || (request.resource.data.collection == 'users'
+          && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['create', 'role-change', 'revoke-access'])
+        || (request.resource.data.collection == 'userChangeRequests'
+          && existsAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.documentId)).data == request.resource.data.after
+          && (request.resource.data.action == 'create' && canManageAccounts()
+            || request.resource.data.action == 'provision-login'
+              && request.resource.data.before.status == 'approved'
+              && request.resource.data.after.status == 'ready'
+              && request.resource.data.after.authCreatedBy == request.auth.uid
+              && role() == 'ceo_director'
+            || request.resource.data.action == 'approval' && (
+              canManageAccounts()
+              || (request.resource.data.before.status == 'ready'
+                && request.resource.data.after.status == 'completed'
+                && request.resource.data.after.targetUid == request.auth.uid
+                && request.resource.data.after.targetEmail == request.auth.token.email.lower())
+            )))
+      );
+      allow update, delete: if false;
+    }
+
+    match /userChangeRequests/{requestId} {
+      allow get, list: if canManageAccounts()
+        || (signedIn() && resource.data.action == 'create'
+          && resource.data.targetEmail == request.auth.token.email.lower()
+          && resource.data.status in ['ready', 'completed']);
+      allow create: if canManageAccounts()
+        && request.resource.data.keys().hasOnly([
+          'action', 'targetUid', 'targetEmail', 'targetRole', 'status', 'requiredApprovals', 'approvals',
+          'requestedBy', 'requestedByEmail', 'requestedByRole', 'createdAt', 'updatedAt', 'updatedBy', 'updatedByEmail', 'auditEventId'
+        ])
+        && request.resource.data.action in ['create', 'role', 'delete']
+        && request.resource.data.status == 'pending'
+        && (request.resource.data.action == 'create'
+          ? request.resource.data.targetUid == '' && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+          : request.resource.data.targetUid is string && request.resource.data.targetUid != request.auth.uid
+            && !protectedAccount(request.resource.data.targetUid)
+            && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2'])
+        && request.resource.data.requiredApprovals == 2
+        && request.resource.data.approvals.size() == 1
+        && request.resource.data.approvals[0].uid == request.auth.uid
+        && request.resource.data.approvals[0].role == role()
+        && request.resource.data.requestedBy == request.auth.uid
+        && request.resource.data.requestedByEmail == request.auth.token.email
+        && request.resource.data.requestedByRole == role()
+        && request.resource.data.targetEmail is string
+        && request.resource.data.targetEmail.matches('^[^@ ]+@[^@ ]+[.][^@ .]+$')
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp
+        && request.resource.data.auditEventId is string
+        && auditMatches(request.resource.data.auditEventId, 'userChangeRequests', requestId, 'create', null, request.resource.data);
+      allow update: if (canManageAccounts() && validApproval(resource.data, request.resource.data)
+          && request.resource.data.auditEventId is string
+          && auditMatches(request.resource.data.auditEventId, 'userChangeRequests', requestId, 'approval', resource.data, request.resource.data)
+          && (request.resource.data.action == 'create'
+            ? request.resource.data.status == 'approved'
+            : request.resource.data.status == 'completed'))
+        || (signedIn() && resource.data.action == 'create' && resource.data.status == 'approved'
+          && role() == 'ceo_director'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'targetUid', 'authCreatedBy', 'authCreatedAt',
+            'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+          ])
+          && request.resource.data.status == 'ready'
+          && request.resource.data.targetUid is string
+          && request.resource.data.targetUid.size() > 0
+          && request.resource.data.authCreatedBy == request.auth.uid
+          && request.resource.data.authCreatedAt is timestamp
+          && request.resource.data.approvals.size() == 2
+          && request.resource.data.targetRole == resource.data.targetRole
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedByEmail == request.auth.token.email
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.auditEventId is string
+          && auditMatches(request.resource.data.auditEventId, 'userChangeRequests', requestId, 'provision-login', resource.data, request.resource.data))
+        || (signedIn() && resource.data.action == 'create' && resource.data.status == 'ready'
+          && resource.data.targetEmail == request.auth.token.email.lower()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+          ])
+          && request.resource.data.status == 'completed'
+          && request.resource.data.targetUid == request.auth.uid
+          && request.resource.data.targetUid == resource.data.targetUid
+          && request.resource.data.approvals == resource.data.approvals
+          && request.resource.data.targetRole == resource.data.targetRole
+          && request.resource.data.authCreatedBy == resource.data.authCreatedBy
+          && request.resource.data.authCreatedAt == resource.data.authCreatedAt
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedByEmail == request.auth.token.email
+          && request.resource.data.auditEventId is string
+          && auditMatches(request.resource.data.auditEventId, 'userChangeRequests', requestId, 'approval', resource.data, request.resource.data));
+      allow delete: if false;
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}
