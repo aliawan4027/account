@@ -88,8 +88,8 @@ const ACCOUNT_ROLES = new Set(["admin", "ceo_director", "cfo"]);
 const PERIOD_ROLES = new Set(["ceo_director", "cfo"]);
 const AUDIT_ROLES = new Set(["ceo_director", "cfo"]);
 const CATEGORY_LABELS = { frequent: "Frequent trade suppliers", occasional: "Occasional suppliers", indirect: "Indirect cost" };
-const SETTINGS_ROLES = new Set(["ceo_director", "cfo"]);
-const EXPORT_ROLES = new Set(["ceo_director", "cfo", "business_development_manager"]);
+const SETTINGS_ROLES = new Set(["ceo_director", "cfo", "accountant"]);
+const EXPORT_ROLES = new Set(["ceo_director", "cfo", "accountant", "business_development_manager"]);
 const CURRENCY = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 
 function monthValue(date = new Date()) {
@@ -671,7 +671,7 @@ export default function App() {
           {dataError && <div className="error-bar">{dataError}</div>}
           {view === "overview" && <Overview entries={entries} openLedger={openLedger} month={month} setMonth={setMonth} />}
           {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} periods={periods} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} onToggleYearLock={toggleYearLock} />}
-          {view === "settings" && canUseSettings && <SettingsPage user={user} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
+          {view === "settings" && canUseSettings && <SettingsPage user={user} entries={entries} canExport={canExport} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
           {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} />}
           {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} />}
           {WORK_IN_PROGRESS_PAGES[view] && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
@@ -1003,12 +1003,12 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
   const periodName = periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
   return <>
     <div className="page-heading ledger-heading"><div><div className="eyebrow dark">{indirect ? "INDIRECT COST CONTROL" : "SUPPLIER CONTROL"}</div><h1>{ledgerName}</h1><p>{indirect ? "Select a cost category, record invoices or payments, and track its balance." : "Track invoices, payments, and running balances by supplier."}</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="week">Week</option><option value="year">Full year</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print ledger</button></div></div>
-    <div className="summary-strip"><div><span className="strip-label">{periodMode === "year" ? "Year" : periodMode === "month" ? "Month" : periodMode === "week" ? "Week" : "Date range"}</span><strong>{periodLabel}</strong></div><div><span className="strip-label">Transactions</span><strong>{periodEntries.length}</strong></div><div><span className="strip-label">Expenses</span><strong>{CURRENCY.format(expenses)}</strong></div><div><span className="strip-label">Payments</span><strong>{CURRENCY.format(payments)}</strong></div><div><span className="strip-label">Outstanding balance</span><strong>{formatAmount(ledgerRunningBalance)}</strong></div></div>
+    <div className="summary-strip"><div><span className="strip-label">{periodMode === "year" ? "Year" : periodMode === "month" ? "Month" : periodMode === "week" ? "Week" : "Date range"}</span><strong>{periodLabel}</strong></div><div><span className="strip-label">Transactions</span><strong>{periodEntries.length}</strong></div><div><span className="strip-label">Expenses (debit total)</span><strong>{CURRENCY.format(expenses)}</strong></div><div><span className="strip-label">Payments (credit total)</span><strong>{CURRENCY.format(payments)}</strong></div><div><span className="strip-label">Total balance due</span><strong>{formatAmount(ledgerRunningBalance)}</strong></div></div>
     <section className="panel ledger-panel">
       <div className="panel-heading"><div><h2>{indirect ? "Indirect cost transactions" : "Supplier transactions"}</h2><p>Choose a {indirect ? "cost item" : "supplier"} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && !indirect && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />{indirect ? "Add indirect cost" : "Add entry"}</button>}</div></div>
       {periodMode === "month" && lockedMonths.has(month) && <div className="locked-period-banner"><Icon name="lock" />This month is locked. Entries cannot be added, edited, or deleted until an authorized person unlocks it.</div>}
       <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {indirect ? "cost items" : "suppliers"}</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
-      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{indirect ? <><strong>{INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier}</strong>{entry.description ? ` · ${entry.description}` : ""}</> : entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
+      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{indirect ? <><strong>{INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier}</strong>{entry.description ? ` · ${entry.description}` : ""}</> : entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
       <div className="table-footnote"><Icon name="lock" />Changes are recorded in the permanent audit log. Deletion requires confirmation.</div>
     </section>
   </>;
@@ -1062,7 +1062,7 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
   </>;
 }
 
-function SettingsPage({ user, colorMode, setColorMode, colorScheme, setColorScheme, onChangePassword }) {
+function SettingsPage({ user, entries, canExport, colorMode, setColorMode, colorScheme, setColorScheme, onChangePassword }) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -1082,41 +1082,103 @@ function SettingsPage({ user, colorMode, setColorMode, colorScheme, setColorSche
     <div className="settings-grid">
       <section className="panel settings-panel"><div className="panel-heading"><div><h2>Change password</h2><p>Confirm your current password before saving a new one.</p></div></div><form className="settings-form" onSubmit={submit}><label>Signed-in account<input value={user.email || ""} disabled /></label><label>Current password<input type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label><label>New password<input type="password" autoComplete="new-password" minLength={6} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={6} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>{error && <div className="form-error">{error}</div>}{message && <div className="form-success">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? "Updating…" : "Change password"}</button></form></section>
       <section className="panel settings-panel"><div className="panel-heading"><div><h2>Appearance</h2><p>These preferences are saved in this browser for your account session.</p></div></div><div className="settings-form"><label>Colour scheme<select value={colorScheme} onChange={(event) => setColorScheme(event.target.value)}><option value="teal">Teal</option><option value="blue">Blue</option><option value="forest">Forest</option><option value="amber">Amber</option></select></label><label>Display mode<select value={colorMode} onChange={(event) => setColorMode(event.target.value)}><option value="light">Light</option><option value="dark">Dark</option></select></label></div></section>
+      {canExport && <ExportDataPanel entries={entries} />}
     </div>
   </>;
+}
+
+function ExportDataPanel({ entries }) {
+  const exportableCategories = [
+    { key: "frequent", label: "Frequent suppliers" },
+    { key: "indirect", label: "Indirect costs" },
+    { key: "occasional", label: "Occasional suppliers" },
+  ];
+  const [selectedCategories, setSelectedCategories] = useState(exportableCategories.map(({ key }) => key));
+  const [periodMode, setPeriodMode] = useState("all");
+  const [month, setMonth] = useState(monthValue());
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [week, setWeek] = useState(isoWeekValue());
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [includeDetails, setIncludeDetails] = useState(true);
+  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), year])].sort((a, b) => b.localeCompare(a));
+  let startDate = "";
+  let endDate = "";
+  if (periodMode === "month") {
+    startDate = `${month}-01`;
+    endDate = `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
+  } else if (periodMode === "year") {
+    startDate = `${year}-01-01`;
+    endDate = `${year}-12-31`;
+  } else if (periodMode === "week") {
+    const range = isoWeekRange(week);
+    startDate = range?.start || "";
+    endDate = range?.end || "";
+  } else if (periodMode === "custom" && customStart && customEnd && customStart <= customEnd) {
+    startDate = customStart;
+    endDate = customEnd;
+  }
+  const periodValid = periodMode === "all" || Boolean(startDate && endDate);
+  const toggleCategory = (key) => setSelectedCategories((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
+  return <section className="panel settings-panel export-settings-panel"><div className="panel-heading"><div><h2>Export to Excel</h2><p>Choose the ledgers and dates to export. The workbook includes a summary sheet for each selected ledger and, when enabled, a separate detailed sheet for every supplier or cost item.</p></div></div>
+    <div className="settings-form export-form">
+      <fieldset className="export-category-list"><legend>Include ledgers</legend>{exportableCategories.map(({ key, label }) => <label className="export-category-option" key={key}><input type="checkbox" checked={selectedCategories.includes(key)} onChange={() => toggleCategory(key)} />{label}</label>)}</fieldset>
+      <div className="export-filter-row"><label>Dates<select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="all">All dates</option><option value="month">Month</option><option value="year">Year</option><option value="week">Week</option><option value="custom">Custom range</option></select></label>
+        {periodMode === "month" && <label>Reporting month<input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label>}
+        {periodMode === "year" && <label>Reporting year<select value={year} onChange={(event) => setYear(event.target.value)}>{availableYears.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>}
+        {periodMode === "week" && <label>Reporting week<input type="week" value={week} onChange={(event) => setWeek(event.target.value)} /></label>}
+        {periodMode === "custom" && <><label>From<input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label>To<input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></>}
+      </div>
+      <label className="export-category-option export-details-option"><input type="checkbox" checked={includeDetails} onChange={(event) => setIncludeDetails(event.target.checked)} />Include a separate full transaction sheet for every supplier or cost item</label>
+      <div className="export-actions"><span className="field-hint">Balances in summaries and detail sheets include prior transactions through the selected end date.</span><button className="primary-button" disabled={!selectedCategories.length || !periodValid} onClick={() => downloadExcelWorkbook(entries, { categories: selectedCategories, startDate, endDate, includeDetails })}><Icon name="download" />Download Excel workbook</button></div>
+    </div>
+  </section>;
 }
 
 function xmlEscape(value) {
   return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
-function downloadExcelWorkbook(allEntries) {
+function downloadExcelWorkbook(allEntries, options = {}) {
   const categories = [
     { key: "frequent", title: "Frequent Summary" },
     { key: "indirect", title: "Indirect Summary" },
     { key: "occasional", title: "Occasional Summary" },
-  ];
+  ].filter(({ key }) => !options.categories || options.categories.includes(key));
+  const { startDate = "", endDate = "", includeDetails = true } = options;
+  const inSelectedRange = (entry) => (!startDate || entry.date >= startDate) && (!endDate || entry.date <= endDate);
   const sheets = [];
   for (const { key, title } of categories) {
-    const subset = allEntries.filter((entry) => entry.category === key);
+    const categoryHistory = allEntries.filter((entry) => entry.category === key && (!endDate || entry.date <= endDate));
+    const subset = categoryHistory.filter(inSelectedRange);
     const suppliers = [...new Set(subset.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    const rows = [["Supplier / Cost Item", ...(key === "indirect" ? ["Cost Group"] : []), "Expenses", "Payments", "Balance", "Transactions"]];
+    const rows = [["Supplier / Cost Item", ...(key === "indirect" ? ["Cost Group"] : []), "Expenses", "Payments", "Balance at period end", "Transactions"]];
+    let totalExpense = 0; let totalPayment = 0; let totalBalance = 0; let totalCount = 0;
     for (const supplier of suppliers) {
       const supplierRows = subset.filter((entry) => entry.supplier === supplier);
+      const history = categoryHistory.filter((entry) => entry.supplier === supplier);
       const expense = supplierRows.reduce((sum, entry) => sum + Number(entry.debit || 0), 0);
       const payment = supplierRows.reduce((sum, entry) => sum + Number(entry.credit || 0), 0);
-      const balance = payment - expense;
-      rows.push([supplier, ...(key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || supplierRows[0]?.costGroup || "Custom costs"] : []), expense, payment, balance, supplierRows.length]);
-      const sorted = supplierRows.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+      const balance = history.reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0);
+      totalExpense += expense; totalPayment += payment; totalBalance += balance; totalCount += supplierRows.length;
+      rows.push([supplier, ...(key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || history[0]?.costGroup || "Custom costs"] : []), expense, payment, balance, supplierRows.length]);
+      if (!includeDetails) continue;
+      const sorted = history.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
       let running = 0;
-      const detailRows = [["Date", "Type", "Reference", "Project Code", "PO #", "Description", "Debit", "Credit", "Balance"]];
+      const detailRows = [key === "indirect"
+        ? ["Date", "Type", "Ref", "Description", "Debit", "Credit", "Balance"]
+        : ["Date", "Type", "Ref", "Project Code", "PO #", "Description", "Debit", "Credit", "Balance"]];
       for (const entry of sorted) {
         running += Number(entry.credit || 0) - Number(entry.debit || 0);
+        if (!inSelectedRange(entry)) continue;
         const description = key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier, entry.description].filter(Boolean).join(" — ") : entry.description;
-        detailRows.push([entry.date, entry.type, entry.ref, entry.projectCode, entry.poNumber, description, Number(entry.debit || 0), Number(entry.credit || 0), running]);
+        const commonValues = [entry.date, entry.type, entry.ref];
+        detailRows.push(key === "indirect"
+          ? [...commonValues, description, Number(entry.debit || 0), Number(entry.credit || 0), running]
+          : [...commonValues, entry.projectCode, entry.poNumber, description, Number(entry.debit || 0), Number(entry.credit || 0), running]);
       }
       sheets.push({ name: `${key === "frequent" ? "Frequent" : key === "indirect" ? "Indirect" : "Occasional"} - ${supplier}`, rows: detailRows });
     }
-    rows.push(["TOTAL", ...(key === "indirect" ? [""] : []), subset.reduce((sum, entry) => sum + Number(entry.debit || 0), 0), subset.reduce((sum, entry) => sum + Number(entry.credit || 0), 0), subset.reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0), subset.length]);
+    rows.push(["TOTAL", ...(key === "indirect" ? [""] : []), totalExpense, totalPayment, totalBalance, totalCount]);
     sheets.unshift({ name: title, rows });
   }
   const usedNames = new Set();
@@ -1138,7 +1200,7 @@ function downloadExcelWorkbook(allEntries) {
   const workbook = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${sheets.map(worksheetXml).join("")}</Workbook>`;
   const blob = new Blob([workbook], { type: "application/vnd.ms-excel;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  const link = document.createElement("a"); link.href = url; link.download = `PW-Cash-Flow-${new Date().toISOString().slice(0, 10)}.xls`; link.click();
+  const link = document.createElement("a"); link.href = url; link.download = `PW-Cash-Flow-${startDate || "all"}-${endDate || "dates"}-${new Date().toISOString().slice(0, 10)}.xls`; link.click();
   URL.revokeObjectURL(url);
 }
 
@@ -1188,6 +1250,20 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
   const parsed = useMemo(() => parseLedgerText(text), [text]);
   const debitTotal = parsed.rows.reduce((sum, row) => sum + row.debit, 0);
   const creditTotal = parsed.rows.reduce((sum, row) => sum + row.credit, 0);
+  const netTotal = creditTotal - debitTotal;
+
+  function downloadTemplate() {
+    const headers = category === "indirect"
+      ? "DATE,TYPE,REF,DESCRIPTION,DEBIT,CREDIT,BALANCE\r\n"
+      : "DATE,TYPE,REF,PROJECT CODE,PO #,DESCRIPTION,DEBIT,CREDIT,BALANCE\r\n";
+    const blob = new Blob([headers], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = category === "indirect" ? "indirect-cost-import-template.csv" : "supplier-import-template.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function loadFile(event) {
     const file = event.currentTarget.files?.[0];
@@ -1217,10 +1293,12 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
       <form onSubmit={submit}>
         <div className="import-controls">
           <label>{category === "indirect" ? "Cost item" : "Supplier"}<select required value={supplier} onChange={(event) => setSupplier(event.target.value)}>{suppliers.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
-          <label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} /></label>
+          <div className="import-file-control"><label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} /></label><button type="button" className="secondary-button import-template-button" onClick={downloadTemplate}><Icon name="download" />Download template</button></div>
         </div>
         {fileName && <div className="import-file-name">Loaded: {fileName}</div>}
-        <label className="import-paste-label">Or paste rows copied from Excel / a table<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="8" placeholder={'DATE\tTYPE\tREF\tPROJECT CODE\tPO #\tDESCRIPTION\tDEBIT\tCREDIT\tBALANCE\n19-Apr-25\tEXPENSE\tINV-0011\t24351\tPO 1234\tSupplier delivery\t1731.40\t\t(1731.40)'} /></label>
+        <label className="import-paste-label">Or paste rows copied from Excel / a table<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="8" placeholder={category === "indirect"
+          ? 'DATE\tTYPE\tREF\tDESCRIPTION\tDEBIT\tCREDIT\tBALANCE\n17-Sep-24\tEXPENSE\tINV 0065\tRent payment\t4743.75\t\t(4743.75)\n08-Oct-24\tPAYMENT\t\tPaid invoice\t\t4743.75\t0.00'
+          : 'DATE\tTYPE\tREF\tPROJECT CODE\tPO #\tDESCRIPTION\tDEBIT\tCREDIT\tBALANCE\n19-Apr-25\tEXPENSE\tINV-0011\t24351\tPO 1234\tSupplier delivery\t1731.40\t\t(1731.40)'} /></label>
         {text.trim() && <div className="import-preview">
           <div className="import-summary">
             <div><strong>{parsed.rows.length}</strong><span>ready to import</span></div>
@@ -1228,13 +1306,14 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
             <div><strong>{parsed.errors.length}</strong><span>rows with errors</span></div>
             <div><strong>{CURRENCY.format(debitTotal)}</strong><span>debits</span></div>
             <div><strong>{CURRENCY.format(creditTotal)}</strong><span>credits</span></div>
+            <div><strong>{formatAmount(netTotal)}</strong><span>net balance</span></div>
           </div>
-          <p className="import-note">Duplicate check uses REF only (for the same supplier and transaction type). Project Code and PO # may repeat. Source BALANCE is shown for review; the app recalculates balances.</p>
+          <p className="import-note">Duplicate check uses REF for the selected {category === "indirect" ? "cost item" : "supplier"} and transaction type. Project Code and PO # may repeat. Source BALANCE is for review; saved balances are recalculated.</p>
           {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} negative DEBIT value(s) will be recorded as positive PAYMENT credits.</p>}
           {parsed.convertedExpenses > 0 && <p className="import-note">{parsed.convertedExpenses} negative CREDIT value(s) will be recorded as positive EXPENSE debits.</p>}
           {parsed.reclassifiedRows > 0 && <p className="import-note">{parsed.reclassifiedRows} row(s) will use the transaction type indicated by the DEBIT/CREDIT columns.</p>}
           {parsed.errors.length > 0 && <ul className="import-errors">{parsed.errors.slice(0, 5).map((item) => <li key={item}>{item}</li>)}{parsed.errors.length > 5 && <li>And {parsed.errors.length - 5} more errors.</li>}</ul>}
-          {parsed.rows.length > 0 && <div className="import-table-wrap"><table className="import-table"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Project code</th><th>PO #</th><th>Description</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Source balance</th></tr></thead><tbody>{parsed.rows.slice(0, 8).map((row, index) => <tr key={`${row.date}-${index}`}><td>{formatDate(row.date)}</td><td>{row.type}</td><td>{row.ref || "—"}</td><td>{row.projectCode || "—"}</td><td>{row.poNumber || "—"}</td><td>{row.description || "—"}</td><td className="num">{row.debit ? CURRENCY.format(row.debit) : "—"}</td><td className="num">{row.credit ? CURRENCY.format(row.credit) : "—"}</td><td className="num">{row.sourceBalance || "—"}</td></tr>)}</tbody></table>{parsed.rows.length > 8 && <p className="import-more">Showing 8 of {parsed.rows.length} rows.</p>}</div>}
+          {parsed.rows.length > 0 && <div className="import-table-wrap"><table className="import-table"><thead><tr><th>Date</th><th>Type</th><th>Ref</th>{category !== "indirect" && <><th>Project code</th><th>PO #</th></>}<th>Description</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">{category === "indirect" ? "Balance" : "Source balance"}</th></tr></thead><tbody>{parsed.rows.slice(0, 8).map((row, index) => <tr key={`${row.date}-${index}`}><td>{formatDate(row.date)}</td><td>{row.type}</td><td>{row.ref || "—"}</td>{category !== "indirect" && <><td>{row.projectCode || "—"}</td><td>{row.poNumber || "—"}</td></>}<td>{row.description || "—"}</td><td className="num">{row.debit ? CURRENCY.format(row.debit) : "—"}</td><td className="num">{row.credit ? CURRENCY.format(row.credit) : "—"}</td><td className="num">{row.sourceBalance || "—"}</td></tr>)}</tbody></table>{parsed.rows.length > 8 && <p className="import-more">Showing 8 of {parsed.rows.length} rows.</p>}</div>}
         </div>}
         {error && <div className="form-error modal-error">{error}</div>}
         <div className="modal-actions"><span className="modal-note"><Icon name="lock" />Saved as new entries; records cannot be deleted.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy || !parsed.rows.length || parsed.errors.length > 0 || !supplier}>{busy ? "Saving…" : `Import ${parsed.rows.length} ${parsed.rows.length === 1 ? "entry" : "entries"}`}</button></div>
