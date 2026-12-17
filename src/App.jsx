@@ -438,6 +438,46 @@ export default function App() {
     });
     setNotice(`${monthLabel(month)} ${locked ? "locked" : "unlocked"}. The action is recorded in the audit log.`);
   }
+  async function toggleYearLock(year, locked) {
+    const months = Array.from({ length: 12 }, (_, index) => `${year}-${String(index + 1).padStart(2, "0")}`);
+    const action = locked ? "Lock" : "Unlock";
+    if (!window.confirm(`${action} ${year} ${locked ? "and prevent changes to all 12 months" : "and allow changes to all locked months"}? Each month will be recorded in the audit log.`)) return;
+    const existingSnapshot = await getDocsFromServer(collection(db, "periods"));
+    const existing = new Map(existingSnapshot.docs.map((snapshot) => [snapshot.id, snapshot.data()]));
+    const changedMonths = months.filter((monthId) => Boolean(existing.get(monthId)?.locked) !== locked);
+    if (!changedMonths.length) {
+      setNotice(locked ? `All months in ${year} are already locked.` : `No months in ${year} are locked.`);
+      return;
+    }
+    const actorEmail = user.email || "";
+    let completed = 0;
+    for (let start = 0; start < changedMonths.length; start += 3) {
+      const chunk = changedMonths.slice(start, start + 3);
+      const batch = writeBatch(db);
+      for (const monthId of chunk) {
+        const before = existing.get(monthId) || null;
+        const periodRef = doc(db, "periods", monthId);
+        const auditRef = doc(collection(db, "auditLogs"));
+        const after = {
+          month: monthId, locked,
+          createdBy: before?.createdBy || user.uid,
+          createdAt: before?.createdAt || serverTimestamp(),
+          updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id,
+          ...(locked ? { lockedBy: user.uid, lockedByEmail: actorEmail, lockedAt: serverTimestamp() } : { unlockedBy: user.uid, unlockedByEmail: actorEmail, unlockedAt: serverTimestamp() }),
+        };
+        batch.set(periodRef, after);
+        batch.set(auditRef, { collection: "periods", documentId: monthId, action: locked ? "lock" : "unlock", actorUid: user.uid, actorEmail, before, after, occurredAt: serverTimestamp() });
+      }
+      try {
+        await batch.commit();
+        completed += chunk.length;
+      } catch (error) {
+        if (completed) throw new Error(`${year} was only partly updated: ${completed} of ${changedMonths.length} months changed. Refresh the page and finish the remaining month locks.`);
+        throw error;
+      }
+    }
+    setNotice(`${locked ? "Locked" : "Unlocked"} ${completed} month${completed === 1 ? "" : "s"} in ${year}. Each change is recorded in the audit log.`);
+  }
   async function requestUserChange(change) {
     const target = change.targetUid ? managedUsers.find((item) => item.id === change.targetUid) : null;
     if (change.action === "create") {
@@ -636,7 +676,7 @@ export default function App() {
           {notice && <div className="notice-bar"><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}
           {dataError && <div className="error-bar">{dataError}</div>}
           {view === "overview" && <Overview entries={entries} openLedger={openLedger} month={month} setMonth={setMonth} />}
-          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} />}
+          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} periods={periods} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} onToggleYearLock={toggleYearLock} />}
           {view === "settings" && canUseSettings && <SettingsPage user={user} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
           {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} onResetPassword={resetUserPassword} />}
           {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} />}
@@ -978,12 +1018,22 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
   </>;
 }
 
-function SummaryPage({ category, setCategory, month, setMonth, entries, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock }) {
+function SummaryPage({ category, setCategory, month, setMonth, entries, periods, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock, onToggleYearLock }) {
   const [periodMode, setPeriodMode] = useState("month");
   const [weekValue, setWeekValue] = useState(isoWeekValue());
   const [customStart, setCustomStart] = useState(`${month}-01`);
   const [customEnd, setCustomEnd] = useState(`${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState("");
   const selectedYear = month.slice(0, 4);
+  const yearMonths = Array.from({ length: 12 }, (_, index) => `${selectedYear}-${String(index + 1).padStart(2, "0")}`);
+  const lockedMonthIds = new Set(periods.filter((period) => period.locked).map((period) => period.id));
+  const lockedYearMonths = yearMonths.filter((monthId) => lockedMonthIds.has(monthId));
+  async function runPeriodLock(task) {
+    setLockBusy(true); setLockError("");
+    try { await task(); } catch (problem) { setLockError(errorMessage(problem)); }
+    finally { setLockBusy(false); }
+  }
   const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), selectedYear])].sort((a, b) => b.localeCompare(a));
   const weekRange = periodMode === "week" ? isoWeekRange(weekValue) : null;
   const validCustom = Boolean(customStart && customEnd && customStart <= customEnd);
@@ -1006,8 +1056,10 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, isMonthL
   const totals = rows.reduce((total, row) => ({ expense: total.expense + row.expense, payment: total.payment + row.payment, balance: total.balance + row.balance }), { expense: 0, payment: 0, balance: 0 });
   const periodKind = periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
   return <>
-    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">CASH FLOW REPORTING</div><h1>Monthly summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">Year</option><option value="week">Week</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{periodMode === "month" && canManagePeriods && <button className="secondary-button" onClick={() => onTogglePeriodLock(!isMonthLocked)}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
+    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">CASH FLOW REPORTING</div><h1>Monthly summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">Year</option><option value="week">Week</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{periodMode === "month" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isMonthLocked))}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{periodMode === "year" && canManagePeriods && lockedYearMonths.length < 12 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, true))}><Icon name="lock" />{lockBusy ? "Updating…" : "Lock all 12 months"}</button>}{periodMode === "year" && canManagePeriods && lockedYearMonths.length > 0 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, false))}><Icon name="unlock" />{lockBusy ? "Updating…" : "Unlock locked months"}</button>}{canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
     {periodMode === "month" && isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}
+    {periodMode === "year" && <section className={lockedYearMonths.length === 12 ? "year-lock-status fully-locked" : "year-lock-status"}><div><Icon name={lockedYearMonths.length === 12 ? "lock" : "info"} /><span><strong>{lockedYearMonths.length} of 12 months locked</strong><small>{lockedYearMonths.length === 12 ? `All entries dated in ${selectedYear} are locked.` : `Year-wide locking blocks edits to every month in ${selectedYear}.`}</small></span></div><div className="year-month-badges">{yearMonths.map((monthId) => <span className={lockedMonthIds.has(monthId) ? "locked" : ""} key={monthId}>{new Intl.DateTimeFormat("en-AU", { month: "short" }).format(new Date(Number(monthId.slice(0, 4)), Number(monthId.slice(5, 7)) - 1, 1))}</span>)}</div></section>}
+    {lockError && <div className="error-bar">{lockError}</div>}
     <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => setCategory("frequent")}>Frequent suppliers</button><button className={category === "indirect" ? "selected" : ""} onClick={() => setCategory("indirect")}>Indirect costs</button><button className={category === "occasional" ? "selected" : ""} onClick={() => setCategory("occasional")}>Occasional suppliers</button></div><span className="summary-period">{periodLabel} · {rows.length} {rows.length === 1 ? "supplier" : "suppliers"} with entries</span></div>
     <div className="stats-grid summary-stats"><StatCard label={`${periodLabel} expenses`} amount={CURRENCY.format(totals.expense)} icon="arrowDown" tone="peach" /><StatCard label={`${periodLabel} payments`} amount={CURRENCY.format(totals.payment)} icon="arrowUp" tone="mint" /><StatCard label="Balance at period end" amount={formatAmount(totals.balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(periodEntries.length)} icon="chart" tone="sand" /></div>
     <section className="panel summary-panel"><div className="panel-heading"><div><h2>{CATEGORY_LABELS[category]}</h2><p>Only suppliers with transactions in this {periodKind} are shown. Balances include earlier activity through {end || "the selected period"}.</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>SUPPLIER / COST ITEM</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD.</div></section>
