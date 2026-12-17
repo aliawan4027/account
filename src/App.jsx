@@ -370,19 +370,21 @@ export default function App() {
     const lockedIds = new Set(periods.filter((period) => period.locked).map((period) => period.id));
     const lockedRow = staged.find((row) => lockedIds.has(row.date.slice(0, 7)));
     if (lockedRow) throw new Error(`The import includes ${formatDate(lockedRow.date)} in a locked month. Unlock that month before importing.`);
-    const seen = [];
-    for (const row of staged) {
-      if (findDuplicate(entries, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
-        throw new Error(duplicateMessage(row));
+    if (category !== "indirect") {
+      const seen = [];
+      for (const row of staged) {
+        if (findDuplicate(entries, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
+          throw new Error(duplicateMessage(row));
+        }
+        seen.push(row);
       }
-      seen.push(row);
-    }
-    const currentSupplierRows = await getDocsFromServer(query(collection(db, "entries"),
-      where("category", "==", category), where("supplier", "==", supplier)));
-    const freshEntries = currentSupplierRows.docs.map((item) => ({ id: item.id, ...item.data() })).filter((item) => item.deleted !== true);
-    for (const row of staged) {
-      if (findDuplicate(freshEntries, row) || seen.slice(0, seen.indexOf(row)).some((prior) => isLikelyDuplicate(prior, row))) {
-        throw new Error(duplicateMessage(row));
+      const currentSupplierRows = await getDocsFromServer(query(collection(db, "entries"),
+        where("category", "==", category), where("supplier", "==", supplier)));
+      const freshEntries = currentSupplierRows.docs.map((item) => ({ id: item.id, ...item.data() })).filter((item) => item.deleted !== true);
+      for (const row of staged) {
+        if (findDuplicate(freshEntries, row) || seen.slice(0, seen.indexOf(row)).some((prior) => isLikelyDuplicate(prior, row))) {
+          throw new Error(duplicateMessage(row));
+        }
       }
     }
     const actorEmail = user.email || "";
@@ -1008,7 +1010,7 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
       <div className="panel-heading"><div><h2>{indirect ? "Indirect cost transactions" : "Supplier transactions"}</h2><p>Choose a {indirect ? "cost item" : "supplier"} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && !indirect && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />{indirect ? "Add indirect cost" : "Add entry"}</button>}</div></div>
       {periodMode === "month" && lockedMonths.has(month) && <div className="locked-period-banner"><Icon name="lock" />This month is locked. Entries cannot be added, edited, or deleted until an authorized person unlocks it.</div>}
       <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {indirect ? "cost items" : "suppliers"}</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
-      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{indirect ? <><strong>{INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier}</strong>{entry.description ? ` · ${entry.description}` : ""}</> : entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
+      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
       <div className="table-footnote"><Icon name="lock" />Changes are recorded in the permanent audit log. Deletion requires confirmation.</div>
     </section>
   </>;
@@ -1140,68 +1142,317 @@ function xmlEscape(value) {
 }
 function downloadExcelWorkbook(allEntries, options = {}) {
   const categories = [
-    { key: "frequent", title: "Frequent Summary" },
-    { key: "indirect", title: "Indirect Summary" },
-    { key: "occasional", title: "Occasional Summary" },
+    { key: "frequent", title: "Frequent Summary", reportTitle: "FREQUENT SUPPLIER SUMMARY" },
+    { key: "indirect", title: "Indirect Summary", reportTitle: "MONTHLY INDIRECT COST SUMMARY" },
+    { key: "occasional", title: "Occasional Summary", reportTitle: "OCCASIONAL SUPPLIER SUMMARY" },
   ].filter(({ key }) => !options.categories || options.categories.includes(key));
-  const { startDate = "", endDate = "", includeDetails = true } = options;
-  const inSelectedRange = (entry) => (!startDate || entry.date >= startDate) && (!endDate || entry.date <= endDate);
-  const sheets = [];
-  for (const { key, title } of categories) {
-    const categoryHistory = allEntries.filter((entry) => entry.category === key && (!endDate || entry.date <= endDate));
-    const subset = categoryHistory.filter(inSelectedRange);
-    const suppliers = [...new Set(subset.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    const rows = [["Supplier / Cost Item", ...(key === "indirect" ? ["Cost Group"] : []), "Expenses", "Payments", "Balance at period end", "Transactions"]];
-    let totalExpense = 0; let totalPayment = 0; let totalBalance = 0; let totalCount = 0;
-    for (const supplier of suppliers) {
-      const supplierRows = subset.filter((entry) => entry.supplier === supplier);
-      const history = categoryHistory.filter((entry) => entry.supplier === supplier);
-      const expense = supplierRows.reduce((sum, entry) => sum + Number(entry.debit || 0), 0);
-      const payment = supplierRows.reduce((sum, entry) => sum + Number(entry.credit || 0), 0);
-      const balance = history.reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0);
-      totalExpense += expense; totalPayment += payment; totalBalance += balance; totalCount += supplierRows.length;
-      rows.push([supplier, ...(key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || history[0]?.costGroup || "Custom costs"] : []), expense, payment, balance, supplierRows.length]);
-      if (!includeDetails) continue;
-      const sorted = history.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
-      let running = 0;
-      const detailRows = [key === "indirect"
-        ? ["Date", "Type", "Ref", "Description", "Debit", "Credit", "Balance"]
-        : ["Date", "Type", "Ref", "Project Code", "PO #", "Description", "Debit", "Credit", "Balance"]];
-      for (const entry of sorted) {
-        running += Number(entry.credit || 0) - Number(entry.debit || 0);
-        if (!inSelectedRange(entry)) continue;
-        const description = key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier, entry.description].filter(Boolean).join(" — ") : entry.description;
-        const commonValues = [entry.date, entry.type, entry.ref];
-        detailRows.push(key === "indirect"
-          ? [...commonValues, description, Number(entry.debit || 0), Number(entry.credit || 0), running]
-          : [...commonValues, entry.projectCode, entry.poNumber, description, Number(entry.debit || 0), Number(entry.credit || 0), running]);
-      }
-      sheets.push({ name: `${key === "frequent" ? "Frequent" : key === "indirect" ? "Indirect" : "Occasional"} - ${supplier}`, rows: detailRows });
+  const startDate = options.startDate || "";
+  const endDate = options.endDate || "";
+  const includeDetails = options.includeDetails !== false;
+  const inRange = (entry) => (!startDate || entry.date >= startDate) && (!endDate || entry.date <= endDate);
+  const periodText = startDate && endDate ? dateRangeLabel(startDate, endDate) : startDate || endDate || "All recorded dates";
+  const cell = (value, style, mergeAcross, type) => ({
+    value: value === undefined || value === null ? "" : value,
+    style: style || "Default",
+    mergeAcross: mergeAcross || 0,
+    type: type || "",
+  });
+  const row = (cells, height) => ({ cells, height: height || 20 });
+  const sumSide = (items, side) => items.reduce((total, item) => total + Number(item[side] || 0), 0);
+  const balanceOf = (items) => items.reduce((total, item) => total + Number(item.credit || 0) - Number(item.debit || 0), 0);
+  const dateSerial = (text) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text || "");
+    return match ? (Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - Date.UTC(1899, 11, 30)) / 86400000 : "";
+  };
+  const getMonths = (items) => {
+    const dates = items.map((item) => item.date).filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date || "")).sort();
+    const first = startDate ? startDate.slice(0, 7) : dates[0] && dates[0].slice(0, 7);
+    const last = endDate ? endDate.slice(0, 7) : dates.length && dates[dates.length - 1].slice(0, 7);
+    if (!first || !last || first > last) return [];
+    const result = [];
+    const firstParts = first.split("-").map(Number);
+    const lastParts = last.split("-").map(Number);
+    let year = firstParts[0];
+    let month = firstParts[1];
+    while ((year < lastParts[0] || (year === lastParts[0] && month <= lastParts[1])) && result.length < 240) {
+      result.push(year + "-" + String(month).padStart(2, "0"));
+      month += 1;
+      if (month === 13) { year += 1; month = 1; }
     }
-    rows.push(["TOTAL", ...(key === "indirect" ? [""] : []), totalExpense, totalPayment, totalBalance, totalCount]);
-    sheets.unshift({ name: title, rows });
+    return result.reverse();
+  };
+  const monthTitle = (month) => new Intl.DateTimeFormat("en-AU", {
+    month: "short", year: "numeric", timeZone: "UTC",
+  }).format(new Date(month + "-01T00:00:00Z"));
+  const sheets = [];
+
+  function addDetailSheet(categoryKey, supplier, history) {
+    const indirect = categoryKey === "indirect";
+    const sortedHistory = history.slice().sort((a, b) =>
+      (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+    const rows = sortedHistory.filter(inRange);
+    const headers = indirect
+      ? ["DATE", "TYPE", "REF", "DESCRIPTION", "DEBIT", "CREDIT", "BALANCE"]
+      : ["DATE", "TYPE", "REF", "PROJECT CODE", "PO #", "DESCRIPTION", "DEBIT", "CREDIT", "BALANCE"];
+    const count = headers.length;
+    const debitColumn = indirect ? 4 : 6;
+    const creditColumn = indirect ? 5 : 7;
+    const balanceColumn = indirect ? 6 : 8;
+    const detail = [
+      row([cell(indirect ? "PW CASH FLOW · INDIRECT COST LEDGER" : "PW CASH FLOW · SUPPLIER LEDGER", "Title", count - 1)], 31),
+      row([cell(supplier, "ItemTitle", count - 1)], 28),
+      row([
+        cell("PERIOD TOTALS", "Total", debitColumn - 1),
+        cell(sumSide(rows, "debit"), "ExpenseTotal"),
+        cell(sumSide(rows, "credit"), "CreditTotal"),
+        cell(balanceOf(history), "BalanceTotal"),
+      ], 25),
+      row(headers.map(() => cell("")), 8),
+      row(headers.map((label, index) => cell(label,
+        index === debitColumn ? "ExpenseHeader" : index === creditColumn ? "CreditHeader" :
+          index === balanceColumn ? "BalanceHeader" : "TableHeader")), 25),
+    ];
+    let running = 0;
+    for (const entry of sortedHistory) {
+      running += Number(entry.credit || 0) - Number(entry.debit || 0);
+      if (!inRange(entry)) continue;
+      const description = entry.description || "";
+      const values = indirect
+        ? [dateSerial(entry.date), entry.type, entry.ref, description, Number(entry.debit || 0), Number(entry.credit || 0), running]
+        : [dateSerial(entry.date), entry.type, entry.ref, entry.projectCode, entry.poNumber, description, Number(entry.debit || 0), Number(entry.credit || 0), running];
+      const stripe = detail.length % 2 ? "Alt" : "";
+      detail.push(row(values.map((value, index) => {
+        if (index === 0) return cell(value, "Date");
+        if (index === debitColumn) return cell(value, stripe ? "ExpenseAlt" : "Expense");
+        if (index === creditColumn) return cell(value, stripe ? "CreditAlt" : "Credit");
+        if (index === balanceColumn) return cell(value, "Balance");
+        return cell(value, stripe ? "ItemAlt" : "Item");
+      }), 21));
+    }
+    detail.push(row([
+      cell("TOTAL", "Total", debitColumn - 1),
+      cell(sumSide(rows, "debit"), "ExpenseTotal"),
+      cell(sumSide(rows, "credit"), "CreditTotal"),
+      cell(balanceOf(history), "BalanceTotal"),
+    ], 24));
+    sheets.push({
+      name: (indirect ? "Indirect - " : categoryKey === "frequent" ? "Frequent - " : "Occasional - ") + supplier,
+      rows: detail,
+      widths: indirect ? [87, 91, 112, 310, 116, 116, 128] : [87, 91, 112, 108, 92, 280, 116, 116, 128],
+      headerRow: 5,
+      freezeRow: 5,
+    });
   }
+
+  for (const category of categories) {
+    const categoryHistory = allEntries.filter((entry) => entry.category === category.key && (!endDate || entry.date <= endDate));
+    const selected = categoryHistory.filter(inRange);
+    const suppliers = [...new Set(selected.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+    if (category.key === "indirect") {
+      const months = getMonths(categoryHistory);
+      const count = 4 + months.length * 2;
+      const matrixRows = [
+        row([cell(category.reportTitle, "Title", count - 1)], 31),
+        row([cell(periodText + " · amounts in AUD · balances include earlier activity through the end date", "Subtitle", count - 1)], 23),
+        row(Array.from({ length: count }, () => cell("")), 8),
+        row([
+          cell("NO.", "MatrixHeader"), cell("DESCRIPTION", "MatrixHeader"),
+          cell("FREQUENCY", "MatrixHeader"), cell("BALANCE DUE", "MatrixHeader"),
+          ...months.map((month) => cell(monthTitle(month), "MatrixHeader", 1)),
+        ], 26),
+        row([
+          cell(""), cell(""), cell(""), cell(""),
+          ...months.flatMap(() => [cell("EXPENSES", "ExpenseHeader"), cell("PAYMENTS", "CreditHeader")]),
+        ], 22),
+      ];
+      const groups = [];
+      for (const group of INDIRECT_GROUPS) {
+        const accounts = group.items.filter((item) => suppliers.includes(item.account));
+        if (accounts.length) groups.push({ title: group.group, accounts });
+      }
+      const customAccounts = suppliers.filter((supplier) => !INDIRECT_ACCOUNTS.some((account) => account.account === supplier));
+      if (customAccounts.length) groups.push({
+        title: "Custom costs",
+        accounts: customAccounts.map((account) => ({ account, item: account, frequency: "" })),
+      });
+      const expenseTotals = months.map(() => 0);
+      const paymentTotals = months.map(() => 0);
+      let balanceTotal = 0;
+      let serial = 0;
+      for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        const group = groups[groupIndex];
+        matrixRows.push(row([
+          cell(String(groupIndex + 1), "Section"),
+          cell(group.title.toUpperCase(), "Section", count - 2),
+        ], 22));
+        for (const account of group.accounts) {
+          serial += 1;
+          const history = categoryHistory.filter((entry) => entry.supplier === account.account);
+          const balance = balanceOf(history);
+          balanceTotal += balance;
+          const monthValues = [];
+          for (let index = 0; index < months.length; index += 1) {
+            const activity = selected.filter((entry) => entry.supplier === account.account && entry.date?.slice(0, 7) === months[index]);
+            const expenses = sumSide(activity, "debit");
+            const payments = sumSide(activity, "credit");
+            expenseTotals[index] += expenses;
+            paymentTotals[index] += payments;
+            monthValues.push(cell(expenses, expenses ? "Expense" : "Currency"));
+            monthValues.push(cell(payments, payments ? "Credit" : "Currency"));
+          }
+          matrixRows.push(row([
+            cell(String(serial), "ItemNumber"),
+            cell(account.item || account.account, "Item"),
+            cell(account.frequency || "", "Frequency"),
+            cell(balance, "Balance"),
+            ...monthValues,
+          ], 21));
+        }
+      }
+      if (!serial) matrixRows.push(row([cell("No indirect cost entries match the selected dates.", "Empty", count - 1)], 26));
+      matrixRows.push(row([
+        cell("TOTAL", "Total"),
+        cell("Period expenses and payments", "Total"),
+        cell("", "Total"),
+        cell(balanceTotal, "BalanceTotal"),
+        ...months.flatMap((month, index) => [
+          cell(expenseTotals[index], expenseTotals[index] ? "ExpenseTotal" : "Total"),
+          cell(paymentTotals[index], paymentTotals[index] ? "CreditTotal" : "Total"),
+        ]),
+      ], 24));
+      sheets.push({
+        name: category.title,
+        rows: matrixRows,
+        widths: [38, 275, 95, 125, ...months.flatMap(() => [94, 94])],
+        freezeRow: 5,
+      });
+      if (includeDetails) {
+        for (const supplier of suppliers) {
+          addDetailSheet("indirect", supplier, categoryHistory.filter((entry) => entry.supplier === supplier));
+        }
+      }
+      continue;
+    }
+
+    const summaryRows = [
+      row([cell(category.reportTitle, "Title", 4)], 31),
+      row([cell(periodText + " · amounts in AUD · balances include earlier activity through the end date", "Subtitle", 4)], 23),
+      row(Array.from({ length: 5 }, () => cell("")), 8),
+      row([
+        cell("TOTALS", "Total"),
+        cell(sumSide(selected, "debit"), "ExpenseTotal"),
+        cell(sumSide(selected, "credit"), "CreditTotal"),
+        cell(balanceOf(categoryHistory), "BalanceTotal"),
+        cell(String(selected.length), "Total"),
+      ], 24),
+      row(Array.from({ length: 5 }, () => cell("")), 8),
+      row([
+        cell("SUPPLIER", "TableHeader"), cell("EXPENSES", "ExpenseHeader"),
+        cell("PAYMENTS", "CreditHeader"), cell("BALANCE AT PERIOD END", "BalanceHeader"),
+        cell("TRANSACTIONS", "TableHeader"),
+      ], 25),
+    ];
+    for (let index = 0; index < suppliers.length; index += 1) {
+      const supplier = suppliers[index];
+      const activity = selected.filter((entry) => entry.supplier === supplier);
+      const history = categoryHistory.filter((entry) => entry.supplier === supplier);
+      const stripe = index % 2 ? "Alt" : "";
+      summaryRows.push(row([
+        cell(supplier, stripe ? "ItemAlt" : "Item"),
+        cell(sumSide(activity, "debit"), stripe ? "ExpenseAlt" : "Expense"),
+        cell(sumSide(activity, "credit"), stripe ? "CreditAlt" : "Credit"),
+        cell(balanceOf(history), "Balance"),
+        cell(String(activity.length), "Count"),
+      ], 21));
+    }
+    if (!suppliers.length) summaryRows.push(row([cell("No entries match the selected dates.", "Empty", 4)], 24));
+    summaryRows.push(row([
+      cell("TOTAL", "Total"), cell(sumSide(selected, "debit"), "ExpenseTotal"),
+      cell(sumSide(selected, "credit"), "CreditTotal"), cell(balanceOf(categoryHistory), "BalanceTotal"),
+      cell(String(selected.length), "Total"),
+    ], 24));
+    sheets.push({
+      name: category.title, rows: summaryRows,
+      widths: [280, 125, 125, 160, 105], headerRow: 6, freezeRow: 6,
+    });
+    if (includeDetails) {
+      for (const supplier of suppliers) {
+        addDetailSheet(category.key, supplier, categoryHistory.filter((entry) => entry.supplier === supplier));
+      }
+    }
+  }
+
   const usedNames = new Set();
   const uniqueName = (raw) => {
     const base = raw.replace(/[\\/?:*\[\]]/g, " ").trim().slice(0, 31) || "Supplier";
-    let name = base; let counter = 2;
-    while (usedNames.has(name.toLowerCase())) { const suffix = ` ${counter++}`; name = `${base.slice(0, 31 - suffix.length)}${suffix}`; }
-    usedNames.add(name.toLowerCase()); return name;
+    let name = base;
+    let counter = 2;
+    while (usedNames.has(name.toLowerCase())) {
+      const suffix = " " + counter++;
+      name = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    usedNames.add(name.toLowerCase());
+    return name;
   };
   const worksheetXml = (sheet) => {
     const name = uniqueName(sheet.name);
-    const rowXml = sheet.rows.map((row) => `<Row>${row.map((value) => {
-      const type = typeof value === "number" && Number.isFinite(value) ? "Number" : "String";
-      const data = type === "Number" ? String(value) : xmlEscape(value);
-      return `<Cell><Data ss:Type="${type}">${data}</Data></Cell>`;
-    }).join("")}</Row>`).join("");
-    return `<Worksheet ss:Name="${xmlEscape(name)}"><Table>${rowXml}</Table></Worksheet>`;
+    const columnsXml = (sheet.widths || []).map((width) => '<Column ss:Width="' + width + '"/>').join("");
+    const rowsXml = sheet.rows.map((record) => {
+      const cellsXml = record.cells.map((entry) => {
+        const type = entry.type || (typeof entry.value === "number" && Number.isFinite(entry.value) ? "Number" : "String");
+        const value = type === "Number" ? String(Number(entry.value) || 0) : xmlEscape(entry.value);
+        const style = entry.style ? ' ss:StyleID="' + entry.style + '"' : "";
+        const merge = entry.mergeAcross ? ' ss:MergeAcross="' + entry.mergeAcross + '"' : "";
+        return "<Cell" + style + merge + '><Data ss:Type="' + type + '">' + value + "</Data></Cell>";
+      }).join("");
+      return '<Row ss:AutoFitHeight="0" ss:Height="' + (record.height || 20) + '">' + cellsXml + "</Row>";
+    }).join("");
+    const filter = sheet.headerRow && sheet.rows.length > sheet.headerRow
+      ? '<AutoFilter x:Range="R' + sheet.headerRow + 'C1:R' + sheet.rows.length + 'C' + sheet.widths.length + '" xmlns:x="urn:schemas-microsoft-com:office:excel"/>'
+      : "";
+    const freeze = sheet.freezeRow
+      ? '<WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><FreezePanes/><FrozenNoSplit/><SplitHorizontal>' + sheet.freezeRow + "</SplitHorizontal><TopRowBottomPane>" + sheet.freezeRow + "</TopRowBottomPane><ActivePane>2</ActivePane></WorksheetOptions>"
+      : "";
+    return '<Worksheet ss:Name="' + xmlEscape(name) + '"><Table>' + columnsXml + rowsXml + "</Table>" + filter + freeze + "</Worksheet>";
   };
-  const workbook = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${sheets.map(worksheetXml).join("")}</Workbook>`;
+  const styles = '<Styles>' +
+    '<Style ss:ID="Default" ss:Name="Normal"><Alignment ss:Vertical="Center"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="0.5" ss:Color="#E3E8EB"/></Borders><Font ss:FontName="Aptos" ss:Size="10" ss:Color="#203239"/><Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Title" ss:Parent="Default"><Alignment ss:Vertical="Center"/><Font ss:FontName="Aptos Display" ss:Size="16" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#103C46" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Subtitle" ss:Parent="Default"><Font ss:FontName="Aptos" ss:Size="10" ss:Italic="1" ss:Color="#5F747B"/><Interior ss:Color="#EAF2F4" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="ItemTitle" ss:Parent="Default"><Font ss:FontName="Aptos Display" ss:Size="14" ss:Bold="1" ss:Color="#103C46"/><Interior ss:Color="#F0F6F7" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="TableHeader" ss:Parent="Default"><Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#315967" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="MatrixHeader" ss:Parent="TableHeader"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#173C52"/><Interior ss:Color="#C7DDF0" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="ExpenseHeader" ss:Parent="TableHeader"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#B32222"/><Interior ss:Color="#FBE5E3" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="CreditHeader" ss:Parent="TableHeader"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#147341"/><Interior ss:Color="#E2F2E9" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="BalanceHeader" ss:Parent="TableHeader"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#1F4E79"/><Interior ss:Color="#E2EDF8" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Section" ss:Parent="Default"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#163B4F"/><Interior ss:Color="#B8D3EC" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Item" ss:Parent="Default"/><Style ss:ID="ItemAlt" ss:Parent="Item"><Interior ss:Color="#F5F8FA" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="ItemNumber" ss:Parent="Default"><Alignment ss:Horizontal="Center"/><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#315967"/></Style>' +
+    '<Style ss:ID="Frequency" ss:Parent="Default"><Alignment ss:Horizontal="Center"/><Font ss:FontName="Aptos" ss:Size="9" ss:Color="#526B75"/></Style>' +
+    '<Style ss:ID="Date" ss:Parent="Default"><NumberFormat ss:Format="dd-mmm-yy"/></Style>' +
+    '<Style ss:ID="Expense" ss:Parent="Default"><Alignment ss:Horizontal="Right"/><Font ss:FontName="Aptos" ss:Size="10" ss:Color="#C1272D"/><NumberFormat ss:Format="$#,##0.00;[Red]($#,##0.00);-"/></Style>' +
+    '<Style ss:ID="ExpenseAlt" ss:Parent="Expense"><Interior ss:Color="#F5F8FA" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Credit" ss:Parent="Default"><Alignment ss:Horizontal="Right"/><Font ss:FontName="Aptos" ss:Size="10" ss:Color="#16814C"/><NumberFormat ss:Format="$#,##0.00;[Green]($#,##0.00);-"/></Style>' +
+    '<Style ss:ID="CreditAlt" ss:Parent="Credit"><Interior ss:Color="#F5F8FA" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Balance" ss:Parent="Default"><Alignment ss:Horizontal="Right"/><Font ss:FontName="Aptos" ss:Size="10" ss:Color="#265B91"/><NumberFormat ss:Format="$#,##0.00;[Blue]($#,##0.00);-"/></Style>' +
+    '<Style ss:ID="Currency" ss:Parent="Default"><Alignment ss:Horizontal="Right"/><NumberFormat ss:Format="$#,##0.00;[Red]($#,##0.00);-"/></Style>' +
+    '<Style ss:ID="ExpenseTotal" ss:Parent="Expense"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#B32222"/><Interior ss:Color="#FBE5E3" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="CreditTotal" ss:Parent="Credit"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#147341"/><Interior ss:Color="#E2F2E9" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="BalanceTotal" ss:Parent="Balance"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#1F4E79"/><Interior ss:Color="#E2EDF8" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Total" ss:Parent="Default"><Font ss:FontName="Aptos" ss:Size="10" ss:Bold="1" ss:Color="#173C4C"/><Interior ss:Color="#DCE7ED" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="Count" ss:Parent="Default"><Alignment ss:Horizontal="Center"/></Style>' +
+    '<Style ss:ID="Empty" ss:Parent="Default"><Font ss:FontName="Aptos" ss:Size="10" ss:Italic="1" ss:Color="#72858B"/></Style>' +
+    "</Styles>";
+  const workbook = '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
+    styles + sheets.map(worksheetXml).join("") + "</Workbook>";
   const blob = new Blob([workbook], { type: "application/vnd.ms-excel;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  const link = document.createElement("a"); link.href = url; link.download = `PW-Cash-Flow-${startDate || "all"}-${endDate || "dates"}-${new Date().toISOString().slice(0, 10)}.xls`; link.click();
-  URL.revokeObjectURL(url);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "PW-Cash-Flow-" + (startDate || "all") + "-" + (endDate || "dates") + "-" + new Date().toISOString().slice(0, 10) + ".xls";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function MonthPicker({ value, onChange }) {
@@ -1308,9 +1559,9 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
             <div><strong>{CURRENCY.format(creditTotal)}</strong><span>credits</span></div>
             <div><strong>{formatAmount(netTotal)}</strong><span>net balance</span></div>
           </div>
-          <p className="import-note">Duplicate check uses REF for the selected {category === "indirect" ? "cost item" : "supplier"} and transaction type. Project Code and PO # may repeat. Source BALANCE is for review; saved balances are recalculated.</p>
-          {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} negative DEBIT value(s) will be recorded as positive PAYMENT credits.</p>}
-          {parsed.convertedExpenses > 0 && <p className="import-note">{parsed.convertedExpenses} negative CREDIT value(s) will be recorded as positive EXPENSE debits.</p>}
+          <p className="import-note">{category === "indirect" ? "Repeated REF values and identical lines are allowed for verified statements. Import each statement once; uploading it again adds another copy." : "Duplicate check uses REF for the selected supplier and transaction type. Project Code and PO # may repeat."} Source BALANCE is for review; saved balances are recalculated.</p>
+          {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} negative DEBIT value(s) will be recorded as positive PAYMENT credits so the balance remains equivalent.</p>}
+          {parsed.convertedExpenses > 0 && <p className="import-note">{parsed.convertedExpenses} negative CREDIT value(s) will be recorded as positive EXPENSE debits so the balance remains equivalent.</p>}
           {parsed.reclassifiedRows > 0 && <p className="import-note">{parsed.reclassifiedRows} row(s) will use the transaction type indicated by the DEBIT/CREDIT columns.</p>}
           {parsed.errors.length > 0 && <ul className="import-errors">{parsed.errors.slice(0, 5).map((item) => <li key={item}>{item}</li>)}{parsed.errors.length > 5 && <li>And {parsed.errors.length - 5} more errors.</li>}</ul>}
           {parsed.rows.length > 0 && <div className="import-table-wrap"><table className="import-table"><thead><tr><th>Date</th><th>Type</th><th>Ref</th>{category !== "indirect" && <><th>Project code</th><th>PO #</th></>}<th>Description</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">{category === "indirect" ? "Balance" : "Source balance"}</th></tr></thead><tbody>{parsed.rows.slice(0, 8).map((row, index) => <tr key={`${row.date}-${index}`}><td>{formatDate(row.date)}</td><td>{row.type}</td><td>{row.ref || "—"}</td>{category !== "indirect" && <><td>{row.projectCode || "—"}</td><td>{row.poNumber || "—"}</td></>}<td>{row.description || "—"}</td><td className="num">{row.debit ? CURRENCY.format(row.debit) : "—"}</td><td className="num">{row.credit ? CURRENCY.format(row.credit) : "—"}</td><td className="num">{row.sourceBalance || "—"}</td></tr>)}</tbody></table>{parsed.rows.length > 8 && <p className="import-more">Showing 8 of {parsed.rows.length} rows.</p>}</div>}
