@@ -338,6 +338,8 @@ export default function App() {
       ref: values.ref.trim(), projectCode: values.projectCode.trim(), poNumber: values.poNumber.trim(),
       costGroup: category === "indirect" ? (INDIRECT_ACCOUNTS.find((item) => item.account === values.supplier)?.group || "Custom costs") : "",
       description: values.description.trim(), debit, credit, periodKey: values.date ? values.date.slice(0, 7) : "undated",
+      invoicePublicId: values.invoicePublicId || "", invoiceVersion: Number(values.invoiceVersion || 0),
+      invoiceFormat: values.invoiceFormat || "", invoiceFileName: values.invoiceFileName || "",
       supplierId: suppliers.find((item) => item.category === category && item.name === values.supplier)?.id || "",
       deleted: false,
     };
@@ -680,7 +682,7 @@ export default function App() {
           {WORK_IN_PROGRESS_PAGES[view] && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
           {["frequent", "occasional", "indirect"].includes(view) && (
             <LedgerPage
-              category={category} month={month} setMonth={setMonth} suppliers={allSuppliers}
+              category={category} month={month} setMonth={setMonth} suppliers={allSuppliers} user={user}
               entries={entries} currentEntries={supplierEntries} selectedSupplier={selectedSupplier}
               periods={periods} setSelectedSupplier={setSelectedSupplier} canEdit={canEdit} onAdd={(date) => setEditingEntry(date ? { date } : {})}
               onEdit={(entry) => setEditingEntry(entry)} onAddSupplier={() => setShowSupplierForm(true)}
@@ -690,7 +692,7 @@ export default function App() {
         </div>
       </main>
 
-      {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={allSuppliers} selectedSupplier={selectedSupplier} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
+      {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={allSuppliers} selectedSupplier={selectedSupplier} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} user={user} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
       {showSupplierForm && <SupplierModal onClose={() => setShowSupplierForm(false)} onSave={addSupplier} />}
       {showImportForm && <ImportModal category={category} suppliers={allSuppliers} defaultSupplier={selectedSupplier} onClose={() => setShowImportForm(false)} onImport={importEntries} />}
     </div>
@@ -977,8 +979,9 @@ function StatCard({ label, amount, icon, tone }) {
   return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} /></div><div><span className="stat-label">{label}</span><strong className="stat-value">{amount}</strong></div></div>;
 }
 
-function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntries, periods, selectedSupplier, setSelectedSupplier, canEdit, onAdd, onEdit, onAddSupplier, onImport, onDelete }) {
+function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntries, periods, selectedSupplier, setSelectedSupplier, canEdit, onAdd, onEdit, onAddSupplier, onImport, onDelete, user }) {
   const [periodMode, setPeriodMode] = useState("month");
+  const [invoiceToView, setInvoiceToView] = useState(null);
   const [weekValue, setWeekValue] = useState(isoWeekValue());
   const [customStart, setCustomStart] = useState(`${month}-01`);
   const [customEnd, setCustomEnd] = useState(`${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`);
@@ -1010,13 +1013,61 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
     <div className="page-heading ledger-heading"><div><div className="eyebrow dark">{indirect ? "INDIRECT COST CONTROL" : "SUPPLIER CONTROL"}</div><h1>{ledgerName}</h1><p>{indirect ? "Select a cost category, record invoices or payments, and track its balance." : "Track invoices, payments, and running balances by supplier."}</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="week">Week</option><option value="year">Full year</option>{indirect && <option value="undated">Undated entries</option>}<option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print ledger</button></div></div>
     <div className="summary-strip"><div><span className="strip-label">{periodMode === "undated" ? "Undated" : periodMode === "year" ? "Year" : periodMode === "month" ? "Month" : periodMode === "week" ? "Week" : "Date range"}</span><strong>{periodLabel}</strong></div><div><span className="strip-label">Transactions</span><strong>{periodEntries.length}</strong></div><div><span className="strip-label">Expenses (debit total)</span><strong>{CURRENCY.format(expenses)}</strong></div><div><span className="strip-label">Payments (credit total)</span><strong>{CURRENCY.format(payments)}</strong></div><div><span className="strip-label">{periodMode === "undated" ? "Undated balance" : "Total balance due"}</span><strong>{formatAmount(visibleBalance)}</strong></div></div>
     <section className="panel ledger-panel">
-      <div className="panel-heading"><div><h2>{indirect ? "Indirect cost transactions" : "Supplier transactions"}</h2><p>Choose a {indirect ? "cost item" : "supplier"} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && !indirect && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />{indirect ? "Add indirect cost" : "Add entry"}</button>}</div></div>
+      <div className="panel-heading"><div><h2>{indirect ? "Indirect cost transactions" : "Supplier transactions"}</h2><p>Choose a {indirect ? "cost item" : "supplier"} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && !indirect && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />Add entry</button>}</div></div>
       {periodMode === "month" && lockedMonths.has(month) && <div className="locked-period-banner"><Icon name="lock" />This month is locked. Entries cannot be added, edited, or deleted until an authorized person unlocks it.</div>}{periodMode === "undated" && lockedMonths.has("undated") && <div className="locked-period-banner"><Icon name="lock" />Undated entries are locked. Unlock this period before changing them.</div>}
       <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {indirect ? "cost items" : "suppliers"}</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
-      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{entry.date ? formatDate(entry.date) : "Undated"}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(visibleBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
+      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th><th className="invoice-head">VIEW INVOICE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{entry.date ? formatDate(entry.date) : "Undated"}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td><td className="invoice-action-cell">{entry.invoicePublicId ? <button type="button" className="view-invoice-button" onClick={() => setInvoiceToView(entry)}>View invoice</button> : "—"}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(visibleBalance)}</td><td />{canEdit && <td />}</tr></tfoot></table></div>}
       <div className="table-footnote"><Icon name="lock" />Changes are recorded in the permanent audit log. Deletion requires confirmation.</div>
     </section>
+    {invoiceToView && <InvoiceViewer entry={invoiceToView} user={user} onClose={() => setInvoiceToView(null)} />}
   </>;
+}
+
+function InvoiceViewer({ entry, user, onClose }) {
+  const [imageUrl, setImageUrl] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    let objectUrl = "";
+    async function loadInvoice() {
+      setLoading(true);
+      setError("");
+      try {
+        const token = await user.getIdToken();
+        const response = await fetch(`/api/cloudinary/invoice?entryId=${encodeURIComponent(entry.id)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.error || "The invoice image could not be loaded.");
+        }
+        objectUrl = URL.createObjectURL(await response.blob());
+        if (active) setImageUrl(objectUrl);
+        else URL.revokeObjectURL(objectUrl);
+      } catch (problem) {
+        if (active) setError(problem.message || "The invoice image could not be loaded.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadInvoice();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [entry.id, user]);
+  useEffect(() => {
+    function closeOnEscape(event) { if (event.key === "Escape") onClose(); }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+  return <div className="modal-backdrop invoice-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <section className="invoice-viewer" role="dialog" aria-modal="true" aria-label="Invoice image">
+      <div className="invoice-viewer-heading"><div><span className="eyebrow dark">INVOICE IMAGE</span><strong>{entry.invoiceFileName || entry.ref || entry.supplier}</strong></div><button className="close-button" onClick={onClose} aria-label="Close invoice">×</button></div>
+      <div className="invoice-image-stage">{loading ? <span className="invoice-viewer-message">Loading invoice…</span> : error ? <div className="invoice-viewer-message invoice-viewer-error">{error}</div> : <img src={imageUrl} alt={entry.invoiceFileName || `Invoice for ${entry.supplier}`} />}</div>
+    </section>
+  </div>;
 }
 
 function SummaryPage({ category, setCategory, month, setMonth, entries, periods, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock, onToggleYearLock }) {
@@ -1502,22 +1553,78 @@ function MonthPicker({ value, onChange }) {
   return <label className="month-picker"><span><Icon name="calendar" />Reporting month</span><input type="month" value={value} onChange={(event) => event.target.value && onChange(event.target.value)} /></label>;
 }
 
-function EntryModal({ category, entry, suppliers, selectedSupplier, month, lockedMonths, onClose, onSave }) {
+function EntryModal({ category, entry, suppliers, selectedSupplier, month, lockedMonths, user, onClose, onSave }) {
   const [busy, setBusy] = useState(false);
+  const [uploadingInvoice, setUploadingInvoice] = useState(false);
   const [error, setError] = useState("");
+  const [invoiceError, setInvoiceError] = useState("");
   const [fields, setFields] = useState({
     supplier: entry?.supplier || selectedSupplier || suppliers[0] || "",
     date: entry ? entry.date || "" : `${month}-01`, ref: entry?.ref || "",
     projectCode: entry?.projectCode || "", poNumber: entry?.poNumber || "", description: entry?.description || "",
     debit: entry?.debit ? String(entry.debit) : "", credit: entry?.credit ? String(entry.credit) : "",
+    invoicePublicId: entry?.invoicePublicId || "", invoiceVersion: entry?.invoiceVersion || 0,
+    invoiceFormat: entry?.invoiceFormat || "", invoiceFileName: entry?.invoiceFileName || "",
   });
   const selectedIndirectAccount = INDIRECT_ACCOUNTS.find((item) => item.account === fields.supplier);
   function change(key, value) { setFields((previous) => ({ ...previous, [key]: value })); }
   function changeAmount(side, value) {
     setFields((previous) => ({ ...previous, debit: side === "debit" ? value : "", credit: side === "credit" ? value : "" }));
   }
+  async function uploadInvoice(event) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    setInvoiceError("");
+    const extension = file.name.split(".").pop()?.toLowerCase();
+    const formats = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+    if (!formats[extension] || (file.type && file.type !== formats[extension])) {
+      setInvoiceError("Choose a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setInvoiceError("Invoice images must be 10 MB or smaller.");
+      return;
+    }
+    setUploadingInvoice(true);
+    try {
+      const token = await user.getIdToken();
+      const signingResponse = await fetch("/api/cloudinary/sign-upload", {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+      });
+      const signed = await signingResponse.json().catch(() => ({}));
+      if (!signingResponse.ok) throw new Error(signed.error || "Could not prepare the invoice upload.");
+      const body = new FormData();
+      body.append("file", file);
+      body.append("api_key", signed.apiKey);
+      body.append("timestamp", String(signed.timestamp));
+      body.append("signature", signed.signature);
+      body.append("folder", signed.folder);
+      body.append("type", signed.type);
+      body.append("allowed_formats", signed.allowed_formats);
+      const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(signed.cloudName)}/image/upload`, { method: "POST", body });
+      const uploaded = await uploadResponse.json().catch(() => ({}));
+      if (!uploadResponse.ok) throw new Error(uploaded.error?.message || "Cloudinary could not upload this image.");
+      if (!uploaded.public_id?.startsWith("invoices/") || !["jpg", "jpeg", "png", "webp"].includes(uploaded.format) || !Number(uploaded.version)) {
+        throw new Error("Cloudinary returned incomplete invoice image details.");
+      }
+      setFields((previous) => ({ ...previous,
+        invoicePublicId: uploaded.public_id, invoiceVersion: uploaded.version,
+        invoiceFormat: uploaded.format, invoiceFileName: file.name.slice(0, 200),
+      }));
+    } catch (problem) {
+      setInvoiceError(problem.message || "The invoice image could not be uploaded.");
+    } finally {
+      setUploadingInvoice(false);
+    }
+  }
+  function removeInvoice() {
+    setFields((previous) => ({ ...previous, invoicePublicId: "", invoiceVersion: 0, invoiceFormat: "", invoiceFileName: "" }));
+    setInvoiceError("");
+  }
   async function submit(event) {
     event.preventDefault(); setBusy(true); setError("");
+    if (uploadingInvoice) { setError("Wait for the invoice image to finish uploading."); setBusy(false); return; }
     const debit = Number(fields.debit || 0);
     const credit = Number(fields.credit || 0);
     if ((debit > 0) === (credit > 0)) { setError("Enter an amount in either Debit or Credit, not both."); setBusy(false); return; }
@@ -1526,7 +1633,7 @@ function EntryModal({ category, entry, suppliers, selectedSupplier, month, locke
     catch (problem) { setError(errorMessage(problem)); }
     finally { setBusy(false); }
   }
-  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card entry-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "INDIRECT COST LEDGER" : "SUPPLIER LEDGER"}</span><h2>{entry ? "Edit entry" : "Add entry"}</h2><p>Enter the transaction details below.</p></div><button className="close-button" onClick={onClose} aria-label="Close">×</button></div><form onSubmit={submit}><div className="form-grid"><label className="wide">{category === "indirect" ? "Cost item" : "Supplier"}<select required value={fields.supplier} onChange={(event) => change("supplier", event.target.value)}>{category === "indirect" ? <>{INDIRECT_GROUPS.map(({ group, items }) => <optgroup key={group} label={group}>{items.map((item) => <option key={item.account} value={item.account}>{item.item}{item.frequency ? ` · ${item.frequency}` : ""}</option>)}</optgroup>)}{suppliers.filter((item) => !INDIRECT_ACCOUNTS.some((standard) => standard.account === item)).map((item) => <option key={item} value={item}>{item}</option>)}</> : suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>{category === "indirect" && selectedIndirectAccount?.frequency && <span className="field-hint">Frequency: {selectedIndirectAccount.frequency}</span>}</label><label>Date<input type="date" required={category !== "indirect"} value={fields.date} onChange={(event) => change("date", event.target.value)} />{category === "indirect" && <span className="field-hint">Leave blank when the source statement has no date.</span>}</label><label>Reference<input maxLength="80" value={fields.ref} onChange={(event) => change("ref", event.target.value)} placeholder="Invoice or receipt ref" /></label>{category !== "indirect" && <><label>Project code<input maxLength="40" value={fields.projectCode} onChange={(event) => change("projectCode", event.target.value)} placeholder="e.g. 22195" /></label><label>PO #<input maxLength="40" value={fields.poNumber} onChange={(event) => change("poNumber", event.target.value)} placeholder="Purchase order number" /></label></>}<label>Debit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.debit} onChange={(event) => changeAmount("debit", event.target.value)} placeholder="Expense amount" /></label><label>Credit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.credit} onChange={(event) => changeAmount("credit", event.target.value)} placeholder="Payment amount" /></label><div className="amount-side-hint wide"><Icon name="info" />Enter an amount in either Debit or Credit. Filling one clears the other; Debit records an EXPENSE and Credit records a PAYMENT.</div><label className="wide">Description<input maxLength="200" value={fields.description} onChange={(event) => change("description", event.target.value)} placeholder={category === "indirect" ? "Invoice details or notes" : "Short transaction description"} /></label></div>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Removed entries stay in the audit history</span><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : entry ? "Save changes" : "Add entry"}</button></div></form></section></div>;
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !uploadingInvoice && onClose()}><section className="modal-card entry-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "INDIRECT COST LEDGER" : "SUPPLIER LEDGER"}</span><h2>{entry ? "Edit entry" : "Add entry"}</h2><p>Enter the transaction details below.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={uploadingInvoice}>×</button></div><form onSubmit={submit}><div className="form-grid"><label className="wide">{category === "indirect" ? "Cost item" : "Supplier"}<select required value={fields.supplier} onChange={(event) => change("supplier", event.target.value)}>{category === "indirect" ? <>{INDIRECT_GROUPS.map(({ group, items }) => <optgroup key={group} label={group}>{items.map((item) => <option key={item.account} value={item.account}>{item.item}{item.frequency ? ` · ${item.frequency}` : ""}</option>)}</optgroup>)}{suppliers.filter((item) => !INDIRECT_ACCOUNTS.some((standard) => standard.account === item)).map((item) => <option key={item} value={item}>{item}</option>)}</> : suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>{category === "indirect" && selectedIndirectAccount?.frequency && <span className="field-hint">Frequency: {selectedIndirectAccount.frequency}</span>}</label><label>Date<input type="date" required={category !== "indirect"} value={fields.date} onChange={(event) => change("date", event.target.value)} />{category === "indirect" && <span className="field-hint">Leave blank when the source statement has no date.</span>}</label><label>Reference<input maxLength="80" value={fields.ref} onChange={(event) => change("ref", event.target.value)} placeholder="Invoice or receipt ref" /></label>{category !== "indirect" && <><label>Project code<input maxLength="40" value={fields.projectCode} onChange={(event) => change("projectCode", event.target.value)} placeholder="e.g. 22195" /></label><label>PO #<input maxLength="40" value={fields.poNumber} onChange={(event) => change("poNumber", event.target.value)} placeholder="Purchase order number" /></label></>}<label>Debit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.debit} onChange={(event) => changeAmount("debit", event.target.value)} placeholder="Expense amount" /></label><label>Credit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.credit} onChange={(event) => changeAmount("credit", event.target.value)} placeholder="Payment amount" /></label><div className="amount-side-hint wide"><Icon name="info" />Enter an amount in either Debit or Credit. Filling one clears the other; Debit records an EXPENSE and Credit records a PAYMENT.</div><label className="wide">Description<input maxLength="200" value={fields.description} onChange={(event) => change("description", event.target.value)} placeholder={category === "indirect" ? "Invoice details or notes" : "Short transaction description"} /></label><div className="invoice-upload-field wide"><label>Invoice image <span className="optional-tag">Optional</span><input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={uploadInvoice} disabled={uploadingInvoice} /></label><p className="field-hint">JPG, PNG, or WebP · up to 10 MB</p>{fields.invoicePublicId && <div className="invoice-current"><span>{fields.invoiceFileName || "Invoice image attached"}</span><button type="button" className="text-button" onClick={removeInvoice} disabled={uploadingInvoice}>Remove</button></div>}{uploadingInvoice && <span className="field-hint">Uploading invoice image…</span>}{invoiceError && <div className="form-error">{invoiceError}</div>}</div></div>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Removed entries stay in the audit history</span><button type="button" className="secondary-button" onClick={onClose} disabled={uploadingInvoice}>Cancel</button><button className="primary-button" disabled={busy || uploadingInvoice}>{busy ? "Saving…" : entry ? "Save changes" : "Add entry"}</button></div></form></section></div>;
 }
 
 function SupplierModal({ onClose, onSave }) {

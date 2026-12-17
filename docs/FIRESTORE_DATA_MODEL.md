@@ -3,16 +3,18 @@
 Firebase project: `accounts-b8f3d`  
 Database: `(default)`
 
-The website uses small, top-level collections. Each record is a separate Firestore document, so an individual test record can be identified without deleting unrelated records. The five new Work in progress pages are display-only; they do not create collections.
+The website uses small, top-level collections. Each record is a separate Firestore document, so an individual test record can be identified without deleting unrelated records. The Work in progress pages are display-only; they do not create collections.
 
 | Collection | Document ID | Purpose |
 | --- | --- | --- |
 | `users` | Firebase Authentication UID | App role and active status for one login. |
 | `suppliers` | Firestore generated ID | Custom supplier name and category. Standard supplier names are currently in the app code. |
-| `entries` | Firestore generated ID | One supplier expense or payment per document. Entries store their category, supplier, date, reference, amounts, and audit metadata. |
+| `entries` | Firestore generated ID | One supplier or indirect cost expense/payment per document. Entries store category, supplier/cost item, date, reference, amounts, optional Cloudinary invoice metadata, and audit metadata. |
 | `periods` | `YYYY-MM` | Monthly lock state, such as `2026-12`. |
 | `userChangeRequests` | Firestore generated ID | Account creation, access-change, and removal requests with approvals and status. |
 | `auditLogs` | Firestore generated ID | Append-only before/after event record for supported changes. |
+
+Invoice files live in Cloudinary as authenticated images. Firestore stores `invoicePublicId`, `invoiceVersion`, `invoiceFormat`, and `invoiceFileName` on the related entry. Configure the Vercel API variables and publish the matching Firestore rules as described in [CLOUDINARY_SETUP.md](../CLOUDINARY_SETUP.md).
 
 ## Safe cleanup
 

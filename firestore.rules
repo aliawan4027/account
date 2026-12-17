@@ -43,7 +43,8 @@ service cloud.firestore {
           'category', 'supplier', 'supplierId', 'date', 'periodKey', 'type', 'ref',
           'projectCode', 'poNumber', 'description', 'debit', 'credit', 'createdBy',
           'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt',
-          'auditEventId', 'deleted', 'costGroup'
+          'auditEventId', 'deleted', 'costGroup', 'invoicePublicId', 'invoiceVersion',
+          'invoiceFormat', 'invoiceFileName'
         ])
         && data.category in ['frequent', 'occasional', 'indirect']
         && data.supplier is string && data.supplier.size() > 0 && data.supplier.size() <= 100
@@ -62,6 +63,18 @@ service cloud.firestore {
         && data.projectCode is string && data.projectCode.size() <= 40
         && data.poNumber is string && data.poNumber.size() <= 40
         && data.description is string && data.description.size() <= 200
+        && data.get('invoicePublicId', '') is string && data.get('invoicePublicId', '').size() <= 300
+        && data.get('invoiceVersion', 0) is number && data.get('invoiceVersion', 0) >= 0
+        && data.get('invoiceFormat', '') in ['', 'jpg', 'jpeg', 'png', 'webp']
+        && data.get('invoiceFileName', '') is string && data.get('invoiceFileName', '').size() <= 200
+        && ((data.get('invoicePublicId', '') == ''
+            && data.get('invoiceVersion', 0) == 0
+            && data.get('invoiceFormat', '') == ''
+            && data.get('invoiceFileName', '') == '')
+          || (data.get('invoicePublicId', '') != ''
+            && data.get('invoiceVersion', 0) > 0
+            && data.get('invoiceFormat', '') in ['jpg', 'jpeg', 'png', 'webp']
+            && data.get('invoiceFileName', '') != ''))
         && data.createdBy is string && data.updatedBy == request.auth.uid
         && data.updatedByEmail == request.auth.token.email
         && data.auditEventId is string;

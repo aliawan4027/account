@@ -46,12 +46,13 @@ Account requests, role changes, and app-access revocation require two different 
 
 - Frequent and Occasional ledgers use the supplier lists in the application. Editors can add supplier names; supplier records cannot be deleted.
 - Add/Edit Entry has separate Debit and Credit fields. Exactly one positive amount is accepted; Debit is stored as `EXPENSE`, Credit as `PAYMENT`.
-- Duplicate checks run in the app before saving/importing and flag matching supplier references on the same date and likely duplicate supplier/date/type/amount records; a statement reference reused on another date remains valid. Because Spark has no trusted function backend, duplicate validation is a client-side workflow check; it is not a defense against a deliberately modified client or simultaneous duplicate submissions.
+- Frequent, Occasional, and Indirect ledgers support an optional invoice image on add/edit. Images are uploaded to Cloudinary as authenticated assets and displayed through an authenticated Vercel API route; the Firestore entry stores only Cloudinary metadata.
+- Manual Add/Edit checks use REF for the selected supplier or cost item and transaction type; Project Code and PO # may repeat. Frequent/Occasional imports apply that duplicate check. Indirect statement imports allow repeated REF values and identical lines, so import each verified statement once. Source BALANCE is review-only and saved balances are recalculated. Because duplicate validation is a client-side workflow check, it is not a defense against a deliberately modified client or simultaneous duplicate submissions.
 - Deleting a ledger entry requires confirmation and marks it as deleted instead of erasing its document. The before/after state is recorded in the append-only app audit log.
 - Director/CFO can lock or unlock a selected month from Monthly Summary. Firestore rules reject entry creation, edits, imports, or removal in locked periods. Lock and unlock writes must include their audit event in the same atomic batch.
 - Firestore rules deny web clients permission to edit/delete audit documents and require allowed finance/profile changes to be paired atomically with an audit entry. Director/CFO can view the latest events in **Audit Log**. Admin accounts cannot read financial audit details. Firebase project owners can still change data/rules directly in the Firebase Console.
 - Supplier ledgers can be viewed by month, ISO week, full year, or a custom start and end date. Monthly Summary always includes the selected month and up to two earlier months that have entries. Print controls print the currently selected ledger or summary.
-- Time sheet, Pay roll, Indirect cost, Offshore cost, and Sub contractor currently show **Work in progress** only and do not create Firestore collections or documents yet.
+- Time sheet, Pay roll, Offshore cost, and Sub contractor currently show **Work in progress** only and do not create Firestore collections or documents yet. Indirect cost has its own ledger and cost item list.
 - No sample transaction data is preloaded.
 
 ## Firebase data model
@@ -69,6 +70,8 @@ firebase deploy --project accounts-b8f3d --only hosting
 
 The Hosting configuration sets browser security headers. Register the production domain in Firebase Authentication's authorized domains and restrict the Firebase API key to the deployed site referrers.
 
+The invoice upload and viewing API routes in `api/` run on Vercel's Node.js serverless runtime. For the live app with invoice images, deploy the Vite site and these API routes together on Vercel and configure the Cloudinary environment variables using [CLOUDINARY_SETUP.md](CLOUDINARY_SETUP.md). A static Firebase Hosting deployment by itself does not run these API routes.
+
 ## Security boundary
 
-Firestore rules enforce authenticated roles, finance read/edit access, account-only admin access, locked periods, and append-only audit writes for the web app. The app uses client Firestore writes with rules-validated audit batches; it does not use a privileged backend. Firebase project owners can bypass Firestore rules and alter data directly, so protect those credentials and enable MFA for them.
+Firestore rules enforce authenticated roles, finance read/edit access, account-only admin access, locked periods, invoice metadata validation, and append-only audit writes for browser writes. The invoice API independently verifies Firebase ID tokens and finance roles before signing an upload or proxying an image. Its Cloudinary secret remains in Vercel environment variables and is never sent to the browser. Firebase project owners can bypass Firestore rules and alter data directly, so protect those credentials and enable MFA for them.
