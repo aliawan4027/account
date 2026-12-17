@@ -88,8 +88,8 @@ const ACCOUNT_ROLES = new Set(["admin", "ceo_director", "cfo"]);
 const PERIOD_ROLES = new Set(["ceo_director", "cfo"]);
 const AUDIT_ROLES = new Set(["ceo_director", "cfo"]);
 const CATEGORY_LABELS = { frequent: "Frequent Trade Suppliers", occasional: "Occasional Suppliers", indirect: "Indirect Cost" };
-const SETTINGS_ROLES = new Set(["ceo_director", "cfo", "accountant"]);
-const EXPORT_ROLES = new Set(["ceo_director", "cfo", "accountant", "business_development_manager"]);
+const SETTINGS_ROLES = new Set(["ceo_director", "cfo", "accountant", "business_development_manager", "monitor_1", "monitor_2"]);
+const EXPORT_ROLES = new Set(["ceo_director", "cfo", "business_development_manager"]);
 const CURRENCY = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 
 function monthValue(date = new Date()) {
