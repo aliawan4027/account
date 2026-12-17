@@ -48,8 +48,10 @@ service cloud.firestore {
         && data.category in ['frequent', 'occasional', 'indirect']
         && data.supplier is string && data.supplier.size() > 0 && data.supplier.size() <= 100
         && data.get('costGroup', '') is string && data.get('costGroup', '').size() <= 80
-        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && data.periodKey == data.date[0:7]
+        && data.date is string
+        && (data.date == ''
+          ? data.category == 'indirect' && data.periodKey == 'undated'
+          : data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && data.periodKey == data.date[0:7])
         && data.type in ['EXPENSE', 'PAYMENT']
         && data.debit is number && data.credit is number
         && data.debit >= 0 && data.credit >= 0
