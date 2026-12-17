@@ -6,8 +6,8 @@ service cloud.firestore {
     function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
     function activeProfile() { return signedIn() && profileExists(request.auth.uid) && myProfile().get('active', true) == true; }
     function role() { return myProfile().role; }
-    function canReadFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']; }
-    function canEditFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo']; }
+    function canReadFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager']; }
+    function canEditFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'business_development_manager']; }
     function canManageAccounts() { return activeProfile() && role() in ['admin', 'ceo_director', 'cfo']; }
     function canManagePeriods() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
     function canReadAudit() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
@@ -43,10 +43,11 @@ service cloud.firestore {
           'category', 'supplier', 'supplierId', 'date', 'periodKey', 'type', 'ref',
           'projectCode', 'poNumber', 'description', 'debit', 'credit', 'createdBy',
           'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt',
-          'auditEventId', 'deleted'
+          'auditEventId', 'deleted', 'costGroup'
         ])
-        && data.category in ['frequent', 'occasional']
+        && data.category in ['frequent', 'occasional', 'indirect']
         && data.supplier is string && data.supplier.size() > 0 && data.supplier.size() <= 100
+        && data.get('costGroup', '') is string && data.get('costGroup', '').size() <= 80
         && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.periodKey == data.date[0:7]
         && data.type in ['EXPENSE', 'PAYMENT']
@@ -97,7 +98,7 @@ service cloud.firestore {
         ])
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp
-        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager']
         && request.resource.data.active == true
         && request.resource.data.provisioningRequestId is string
         && request.resource.data.createdBy == getAfter(/databases/$(database)/documents/userChangeRequests/$(request.resource.data.provisioningRequestId)).data.requestedBy
@@ -110,7 +111,7 @@ service cloud.firestore {
       allow update: if canManageAccounts() && resource.data.get('active', true) != false
         && !(resource.data.role in ['ceo_director', 'cfo'])
         && request.resource.data.email == resource.data.email
-        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+        && request.resource.data.role in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager']
         && request.resource.data.active in [true, false]
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.updatedByEmail == request.auth.token.email
@@ -226,7 +227,15 @@ service cloud.firestore {
                 && request.resource.data.after.status == 'completed'
                 && request.resource.data.after.targetUid == request.auth.uid
                 && request.resource.data.after.targetEmail == request.auth.token.email.lower())
-            )))
+            )
+            || request.resource.data.action == 'rejection' && canManageAccounts()))
+        || (request.resource.data.collection == 'users'
+          && request.resource.data.action == 'password-change'
+          && request.resource.data.documentId == request.auth.uid
+          && request.resource.data.before == null
+          && request.resource.data.after.email == request.auth.token.email
+          && request.resource.data.after.action == 'Password changed'
+          && activeProfile())
       );
       allow update, delete: if false;
     }
@@ -244,10 +253,10 @@ service cloud.firestore {
         && request.resource.data.action in ['create', 'role', 'delete']
         && request.resource.data.status == 'pending'
         && (request.resource.data.action == 'create'
-          ? request.resource.data.targetUid == '' && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2']
+          ? request.resource.data.targetUid == '' && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager']
           : request.resource.data.targetUid is string && request.resource.data.targetUid != request.auth.uid
             && !protectedAccount(request.resource.data.targetUid)
-            && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2'])
+            && request.resource.data.targetRole in ['admin', 'ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager'])
         && request.resource.data.requiredApprovals == 2
         && request.resource.data.approvals.size() == 1
         && request.resource.data.approvals[0].uid == request.auth.uid
@@ -266,6 +275,18 @@ service cloud.firestore {
           && (request.resource.data.action == 'create'
             ? request.resource.data.status == 'approved'
             : request.resource.data.status == 'completed'))
+        || (canManageAccounts() && resource.data.status == 'pending'
+          && request.resource.data.status == 'rejected'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'rejectedBy', 'rejectedByEmail', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+          ])
+          && request.resource.data.rejectedBy == request.auth.uid
+          && request.resource.data.rejectedByEmail == request.auth.token.email
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedByEmail == request.auth.token.email
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.auditEventId is string
+          && auditMatches(request.resource.data.auditEventId, 'userChangeRequests', requestId, 'rejection', resource.data, request.resource.data))
         || (signedIn() && resource.data.action == 'create' && resource.data.status == 'approved'
           && role() == 'ceo_director'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([

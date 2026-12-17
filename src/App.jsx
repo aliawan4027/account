@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   onAuthStateChanged,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signOut,
+  updatePassword,
   browserSessionPersistence,
 } from "firebase/auth";
 import { auth, createAuthLogin } from "./firebase.js";
@@ -29,6 +32,31 @@ const OCCASIONAL = [
   "UNIQUE METAL", "SWIFT COURIER", "SANTANA", "VALMONT COATING", "WEBFORGE PANEL",
   "WOODEN PANEL", "WURTH", "WATTYL",
 ];
+const INDIRECT_COST_ITEMS = [
+  { group: "Rent", item: "Nylard", frequency: "Monthly" },
+  { group: "Utilities", item: "Origin Energy (Electricity, Gas)" },
+  { group: "Utilities", item: "Waste Collection (JJ Waste)" },
+  { group: "Utilities", item: "Sydney Water" },
+  { group: "Phone Internet", item: "Phone (Optus, TPG, Vocus)" },
+  { group: "Phone Internet", item: "Internet (TPG, Superloop)" },
+  { group: "Facility Maintenance", item: "Waste Collection (JJ Waste)" },
+  { group: "Facility Maintenance", item: "Repairs (Eilbeck, ATS, Misc Repairs)" },
+  { group: "Council Strata", item: "Council Rates (Bayside, Campbelltown, Liverpool)" },
+  { group: "Council Strata", item: "Strata Collective" },
+  { group: "ASIC Renewals", item: "ASIC Renewals" },
+  { group: "ASIC Renewals", item: "ICARE Workers Compensation" },
+  { group: "ASIC Renewals", item: "Bizcover Public Liability" },
+  ...["Rego Renewals & CTP", "Motor Insurances", "Service & Maintenance", "Tolls", "Hire Purchase", "Fuel", "Accounting"].map((item) => ({ group: "Vehicles", item })),
+  ...["Subscriptions", "3D SAFETY", "Amenities & Reimbursements", "ADDLER", "Office Works", "Sydney Tools"].map((item) => ({ group: "Misc Direct Costs", item })),
+];
+const INDIRECT_ACCOUNTS = INDIRECT_COST_ITEMS.map((item) => ({
+  ...item,
+  account: `${item.group} — ${item.item}`,
+}));
+const INDIRECT_GROUPS = [...new Set(INDIRECT_COST_ITEMS.map((item) => item.group))].map((group) => ({
+  group,
+  items: INDIRECT_ACCOUNTS.filter((item) => item.group === group),
+}));
 const ROLE_LABELS = {
   admin: "Account Administrator",
   ceo_director: "Director",
@@ -36,26 +64,32 @@ const ROLE_LABELS = {
   cfo: "Chief Financial Officer",
   monitor_1: "Ops Manager",
   monitor_2: "Production Manager",
+  business_development_manager: "Business Development Manager",
 };
 const WORK_IN_PROGRESS_PAGES = {
   timesheet: { title: "Time sheet", icon: "calendar" },
   payroll: { title: "Pay roll", icon: "wallet" },
-  "indirect-cost": { title: "Indirect cost", icon: "chart" },
   "offshore-cost": { title: "Offshore cost", icon: "briefcase" },
   subcontractor: { title: "Sub contractor", icon: "users" },
+  claims: { title: "Claims (Successful Projects)", icon: "chart" },
+  "successful-projects": { title: "Successful Projects", icon: "briefcase" },
 };
 const VIEW_LABELS = {
   overview: "Overview",
   summary: "Monthly summary",
   administration: "Account administration",
+  settings: "Settings",
   audit: "Audit Log",
   ...Object.fromEntries(Object.entries(WORK_IN_PROGRESS_PAGES).map(([key, page]) => [key, page.title])),
 };
 const EDIT_ROLES = new Set(["ceo_director", "accountant", "cfo"]);
+EDIT_ROLES.add("business_development_manager");
 const ACCOUNT_ROLES = new Set(["admin", "ceo_director", "cfo"]);
 const PERIOD_ROLES = new Set(["ceo_director", "cfo"]);
 const AUDIT_ROLES = new Set(["ceo_director", "cfo"]);
-const CATEGORY_LABELS = { frequent: "Frequent trade suppliers", occasional: "Occasional suppliers" };
+const CATEGORY_LABELS = { frequent: "Frequent trade suppliers", occasional: "Occasional suppliers", indirect: "Indirect cost" };
+const SETTINGS_ROLES = new Set(["ceo_director", "cfo"]);
+const EXPORT_ROLES = new Set(["ceo_director", "cfo", "business_development_manager"]);
 const CURRENCY = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 
 function monthValue(date = new Date()) {
@@ -132,6 +166,8 @@ export default function App() {
   const [view, setView] = useState("frequent");
   const [category, setCategory] = useState("frequent");
   const [month, setMonth] = useState(monthValue());
+  const [colorMode, setColorMode] = useState(() => localStorage.getItem("pwcf-color-mode") || "light");
+  const [colorScheme, setColorScheme] = useState(() => localStorage.getItem("pwcf-color-scheme") || "teal");
   const [suppliers, setSuppliers] = useState([]);
   const [entries, setEntries] = useState([]);
   const [periods, setPeriods] = useState([]);
@@ -252,12 +288,20 @@ export default function App() {
   const canEdit = EDIT_ROLES.has(role);
   const canManageAccounts = ACCOUNT_ROLES.has(role);
   const canManagePeriods = PERIOD_ROLES.has(role);
-  const standardSuppliers = category === "frequent" ? FREQUENT : OCCASIONAL;
+  const canUseSettings = SETTINGS_ROLES.has(role);
+  const canExport = EXPORT_ROLES.has(role);
+  const standardSuppliers = category === "frequent" ? FREQUENT : category === "occasional" ? OCCASIONAL : category === "indirect" ? INDIRECT_ACCOUNTS.map((item) => item.account) : [];
   const allSuppliers = useMemo(() => [...new Set([
     ...standardSuppliers,
     ...suppliers.filter((supplier) => supplier.category === category).map((supplier) => supplier.name).filter(Boolean),
   ])].sort((a, b) => a.localeCompare(b)), [standardSuppliers, suppliers, category]);
   const categoryEntries = useMemo(() => entries.filter((entry) => entry.category === category), [entries, category]);
+  useEffect(() => {
+    localStorage.setItem("pwcf-color-mode", colorMode);
+    localStorage.setItem("pwcf-color-scheme", colorScheme);
+    document.documentElement.dataset.theme = colorMode;
+    document.documentElement.dataset.scheme = colorScheme;
+  }, [colorMode, colorScheme]);
   const supplierEntries = useMemo(() => categoryEntries
     .filter((entry) => !selectedSupplier || entry.supplier === selectedSupplier)
     .sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)),
@@ -292,6 +336,7 @@ export default function App() {
     const payload = {
       category, supplier: values.supplier, date: values.date, type: debit > 0 ? "EXPENSE" : "PAYMENT",
       ref: values.ref.trim(), projectCode: values.projectCode.trim(), poNumber: values.poNumber.trim(),
+      costGroup: category === "indirect" ? (INDIRECT_ACCOUNTS.find((item) => item.account === values.supplier)?.group || "Custom costs") : "",
       description: values.description.trim(), debit, credit, periodKey: values.date.slice(0, 7),
       supplierId: suppliers.find((item) => item.category === category && item.name === values.supplier)?.id || "",
       deleted: false,
@@ -321,7 +366,10 @@ export default function App() {
     setEditingEntry(null);
   }
   async function importEntries(rows, supplier) {
-    const staged = rows.map(({ sourceBalance, ...row }) => ({ ...row, category, supplier }));
+    const staged = rows.map(({ sourceBalance, ...row }) => ({ ...row, category, supplier, costGroup: category === "indirect" ? (INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || "Custom costs") : "" }));
+    const lockedIds = new Set(periods.filter((period) => period.locked).map((period) => period.id));
+    const lockedRow = staged.find((row) => lockedIds.has(row.date.slice(0, 7)));
+    if (lockedRow) throw new Error(`The import includes ${formatDate(lockedRow.date)} in a locked month. Unlock that month before importing.`);
     const seen = [];
     for (const row of staged) {
       if (findDuplicate(entries, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
@@ -423,13 +471,13 @@ export default function App() {
     const requestSnapshot = await getDoc(requestRef);
     if (!requestSnapshot.exists() || requestSnapshot.data().status !== "pending") throw new Error("This request is no longer awaiting approval.");
     const data = requestSnapshot.data();
-    if (data.action !== "create" && targetSnapshot?.exists() && ["ceo_director", "cfo"].includes(targetSnapshot.data().role)) {
-      throw new Error("Director and Chief Financial Officer accounts are protected and cannot be changed or removed.");
-    }
     if ((data.approvals || []).some((item) => item.uid === user.uid)) throw new Error("You have already approved this request.");
     const targetRef = data.targetUid ? doc(db, "users", data.targetUid) : null;
     const targetSnapshot = targetRef ? await getDoc(targetRef) : null;
     if (targetSnapshot && !targetSnapshot.exists()) throw new Error("The target account profile no longer exists.");
+    if (data.action !== "create" && targetSnapshot?.exists() && ["ceo_director", "cfo"].includes(targetSnapshot.data().role)) {
+      throw new Error("Director and Chief Financial Officer accounts are protected and cannot be changed or removed.");
+    }
     const remainingControlUsers = managedUsers.filter((item) => item.active !== false && ACCOUNT_ROLES.has(item.role));
     if (data.action !== "create" && targetSnapshot?.exists() && ACCOUNT_ROLES.has(targetSnapshot.data().role)
       && (data.action === "delete" || !ACCOUNT_ROLES.has(data.targetRole))
@@ -511,6 +559,40 @@ export default function App() {
     });
     setNotice(`Login created for ${createdLogin.email}. Give the password to that user securely.`);
   }
+
+  async function rejectUserChange(requestId) {
+    const requestRef = doc(db, "userChangeRequests", requestId);
+    const auditRef = doc(collection(db, "auditLogs"));
+    await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(requestRef);
+      if (!snapshot.exists() || snapshot.data().status !== "pending") throw new Error("This request is no longer awaiting a decision.");
+      const before = snapshot.data();
+      if ((before.approvals || []).some((approval) => approval.uid === user.uid)) throw new Error("A different authorized person must make the second decision.");
+      const after = { ...before, status: "rejected", rejectedBy: user.uid, rejectedByEmail: user.email || "", updatedBy: user.uid, updatedByEmail: user.email || "", updatedAt: serverTimestamp(), auditEventId: auditRef.id };
+      transaction.update(requestRef, { status: "rejected", rejectedBy: user.uid, rejectedByEmail: user.email || "", updatedBy: user.uid, updatedByEmail: user.email || "", updatedAt: serverTimestamp(), auditEventId: auditRef.id });
+      transaction.set(auditRef, { collection: "userChangeRequests", documentId: requestId, action: "rejection", actorUid: user.uid, actorEmail: user.email || "", before, after, occurredAt: serverTimestamp() });
+    });
+    setNotice("Request declined. The requested account or access change was not applied.");
+  }
+
+  async function resetUserPassword(email) {
+    if (role !== "ceo_director") throw new Error("Only the Director can request a password reset for another account.");
+    await sendPasswordResetEmail(auth, email);
+    setNotice(`A secure password reset link was sent to ${email}. Passwords are never visible in the app.`);
+  }
+
+  async function changeOwnPassword(currentPassword, newPassword) {
+    if (!user?.email) throw new Error("Sign in again before changing your password.");
+    if (String(newPassword || "").length < 6) throw new Error("Choose a password with at least 6 characters.");
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+    const auditRef = doc(collection(db, "auditLogs"));
+    const batch = writeBatch(db);
+    batch.set(auditRef, { collection: "users", documentId: user.uid, action: "password-change", actorUid: user.uid, actorEmail: user.email, before: null, after: { email: user.email, action: "Password changed" }, occurredAt: serverTimestamp() });
+    await batch.commit();
+    setNotice("Your password has been changed.");
+  }
   function openLedger(categoryValue) {
     setCategory(categoryValue);
     setView(categoryValue);
@@ -523,7 +605,7 @@ export default function App() {
   if (role === "admin") return <AccountAdminWorkspace
     user={user} users={managedUsers} requests={userChangeRequests} notice={notice} dataError={dataError}
     onDismissNotice={() => setNotice("")} onSignOut={() => signOut(auth)}
-    onRequest={requestUserChange} onApprove={approveUserChange}
+    onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange}
   />;
 
   return (
@@ -535,7 +617,9 @@ export default function App() {
         <div className="nav-caption nav-caption-spaced">SUPPLIER LEDGERS</div>
         <button className={`nav-item ${view === "frequent" ? "active" : ""}`} onClick={() => openLedger("frequent")}><Icon name="repeat" />Frequent suppliers</button>
         <button className={`nav-item ${view === "occasional" ? "active" : ""}`} onClick={() => openLedger("occasional")}><Icon name="briefcase" />Occasional suppliers</button>
+        <button className={`nav-item ${view === "indirect" ? "active" : ""}`} onClick={() => openLedger("indirect")}><Icon name="chart" />Indirect cost</button>
         <button className={`nav-item ${view === "summary" ? "active" : ""}`} onClick={() => setView("summary")}><Icon name="chart" />Monthly summary</button>
+        {canUseSettings && <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon name="settings" />Settings</button>}
         {canManageAccounts && <button className={`nav-item ${view === "administration" ? "active" : ""}`} onClick={() => setView("administration")}><Icon name="users" />Account administration</button>}
         <div className="nav-caption nav-caption-spaced">WORK IN PROGRESS</div>
         {Object.entries(WORK_IN_PROGRESS_PAGES).map(([key, page]) => <button key={key} className={`nav-item ${view === key ? "active" : ""}`} onClick={() => setView(key)}><Icon name={page.icon} />{page.title}</button>)}
@@ -552,11 +636,12 @@ export default function App() {
           {notice && <div className="notice-bar"><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}
           {dataError && <div className="error-bar">{dataError}</div>}
           {view === "overview" && <Overview entries={entries} openLedger={openLedger} month={month} setMonth={setMonth} />}
-          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} suppliers={allSuppliers} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} onTogglePeriodLock={toggleMonthLock} />}
-          {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} auditLogs={[]} showAudit={false} onRequest={requestUserChange} onApprove={approveUserChange} onCreateLogin={provisionApprovedAccount} />}
+          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} />}
+          {view === "settings" && canUseSettings && <SettingsPage user={user} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
+          {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} onResetPassword={resetUserPassword} />}
           {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} />}
           {WORK_IN_PROGRESS_PAGES[view] && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
-          {(view === "frequent" || view === "occasional") && (
+          {["frequent", "occasional", "indirect"].includes(view) && (
             <LedgerPage
               category={category} month={month} setMonth={setMonth} suppliers={allSuppliers}
               entries={entries} currentEntries={supplierEntries} selectedSupplier={selectedSupplier}
@@ -568,21 +653,21 @@ export default function App() {
         </div>
       </main>
 
-      {editingEntry && <EntryModal entry={editingEntry} suppliers={allSuppliers} selectedSupplier={selectedSupplier} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
+      {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={allSuppliers} selectedSupplier={selectedSupplier} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
       {showSupplierForm && <SupplierModal onClose={() => setShowSupplierForm(false)} onSave={addSupplier} />}
       {showImportForm && <ImportModal category={category} suppliers={allSuppliers} defaultSupplier={selectedSupplier} onClose={() => setShowImportForm(false)} onImport={importEntries} />}
     </div>
   );
 }
 
-function AccountAdminWorkspace({ user, users, requests, notice, dataError, onDismissNotice, onSignOut, onRequest, onApprove }) {
+function AccountAdminWorkspace({ user, users, requests, notice, dataError, onDismissNotice, onSignOut, onRequest, onApprove, onReject }) {
   return <div className="account-admin-shell">
     <header className="account-admin-header"><div className="brand"><div className="brand-mark"><img src="/logo.jpg" alt="Precise Way Engineering" /></div><div><strong>PW Cash Flow</strong><span>Account administration</span></div></div><div className="account-admin-identity"><span>{user.email}</span><strong>Account Administrator</strong><button className="secondary-button" onClick={onSignOut}><Icon name="logout" />Sign out</button></div></header>
-    <main className="account-admin-content">{notice && <div className="notice-bar"><span>{notice}</span><button onClick={onDismissNotice} aria-label="Dismiss">×</button></div>}{dataError && <div className="error-bar">{dataError}</div>}<AccountAdministrationPage currentUid={user.uid} role="admin" users={users} requests={requests} onRequest={onRequest} onApprove={onApprove} /></main>
+    <main className="account-admin-content">{notice && <div className="notice-bar"><span>{notice}</span><button onClick={onDismissNotice} aria-label="Dismiss">×</button></div>}{dataError && <div className="error-bar">{dataError}</div>}<AccountAdministrationPage currentUid={user.uid} role="admin" users={users} requests={requests} onRequest={onRequest} onApprove={onApprove} onReject={onReject} /></main>
   </div>;
 }
 
-function AccountAdministrationPage({ currentUid, role, users, requests, onRequest, onApprove, onCreateLogin }) {
+function AccountAdministrationPage({ currentUid, role, users, requests, onRequest, onApprove, onReject, onCreateLogin, onResetPassword }) {
   const [email, setEmail] = useState("");
   const [newRole, setNewRole] = useState("accountant");
   const [roleChoices, setRoleChoices] = useState({});
@@ -610,19 +695,22 @@ function AccountAdministrationPage({ currentUid, role, users, requests, onReques
     if (item.status === "completed") return "User signed in";
     return "—";
   }
-  const pendingRequests = requests.filter((item) => ["pending", "processing"].includes(item.status));
+  const pendingRequests = requests.filter((item) => item.status === "pending");
+  const rejectedRequests = requests.filter((item) => item.status === "rejected");
+  const recentRequests = requests.slice(0, 30);
   return <>
     <div className="page-heading"><div><div className="eyebrow dark">ACCESS CONTROL</div><h1>Account administration</h1><p>Request access, change roles, and revoke application access.</p></div></div>
     <div className="account-policy-note"><Icon name="lock" /><span>Two different authorized people must approve each account change. After approval, only the Director can create a new login by setting its password here. The password is sent directly to Firebase Authentication and is not saved in this app. Director and CFO accounts are protected from role changes and removal. Removing another account revokes app access; its Firebase Authentication login can be deleted separately in Firebase Console.</span></div>
-    <section className="panel account-panel"><div className="panel-heading"><div><h2>Request an account</h2><p>The role stays unassigned until two approvals and the new user’s first sign-in.</p></div></div><form className="account-create-form" onSubmit={(event) => { event.preventDefault(); run("create", async () => { await onRequest({ action: "create", email: email.trim(), role: newRole }); setEmail(""); }); }}><label>Email address<input type="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@preciseway.com.au" /></label><label>Access role<select value={newRole} onChange={(event) => setNewRole(event.target.value)}>{Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="primary-button" disabled={busyAction === "create"}>{busyAction === "create" ? "Submitting…" : "Request account"}</button></form></section>
     {error && <div className="error-bar account-error">{error}</div>}
-    <section className="panel account-panel"><div className="panel-heading"><div><h2>Current accounts</h2><p>Access changes require two authorized people.</p></div><span className="panel-count">{users.length} accounts</span></div><div className="table-wrap"><table className="admin-table"><thead><tr><th>ACCOUNT</th><th>CURRENT ROLE</th><th>CHANGE ACCESS</th><th>REMOVE</th></tr></thead><tbody>{users.map((account) => { const protectedUser = ["ceo_director", "cfo"].includes(account.role); return <tr key={account.id}><td><strong>{account.email || account.id}</strong><small>{account.id}{account.active === false ? " · App access revoked" : ""}</small></td><td>{ROLE_LABELS[account.role] || account.role || "No role"}</td><td>{protectedUser ? <span className="protected-account-badge">Protected</span> : <div className="role-change-control"><select aria-label={`New role for ${account.email || account.id}`} value={roleChoices[account.id] ?? account.role ?? ""} onChange={(event) => setRoleChoices((previous) => ({ ...previous, [account.id]: event.target.value }))}><option value="" disabled>Choose a role</option>{Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button className="secondary-button" disabled={account.id === currentUid || account.active === false || busyAction === `role-${account.id}` || !(roleChoices[account.id] || account.role) || (roleChoices[account.id] || account.role) === account.role} onClick={() => run(`role-${account.id}`, () => onRequest({ action: "role", targetUid: account.id, role: roleChoices[account.id] }))}>{busyAction === `role-${account.id}` ? "Submitting…" : "Request"}</button></div>}</td><td>{protectedUser ? <span className="protected-account-badge">Protected</span> : <button className="danger-button" disabled={account.id === currentUid || account.active === false || busyAction === `delete-${account.id}`} onClick={() => requestRemoval(account)}>{busyAction === `delete-${account.id}` ? "Submitting…" : "Request removal"}</button>}</td></tr>; })}</tbody></table></div></section>
+    <section className="panel account-panel"><div className="panel-heading"><div><h2>Existing Accounts</h2><p>Passwords are private. A Director can send a secure password reset link; access changes need two approvals.</p></div><span className="panel-count">{users.length} accounts</span></div><div className="table-wrap"><table className="admin-table"><thead><tr><th>ACCOUNT</th><th>CURRENT ROLE</th><th>CHANGE ACCESS</th><th>REMOVE</th>{role === "ceo_director" && <th>PASSWORD</th>}</tr></thead><tbody>{users.map((account) => { const protectedUser = ["ceo_director", "cfo"].includes(account.role); return <tr key={account.id}><td><strong>{account.email || account.id}</strong><small>{account.id}{account.active === false ? " · App access revoked" : ""}</small></td><td>{ROLE_LABELS[account.role] || account.role || "No role"}</td><td>{protectedUser ? <span className="protected-account-badge">Protected</span> : <div className="role-change-control"><select aria-label={`New role for ${account.email || account.id}`} value={roleChoices[account.id] ?? account.role ?? ""} onChange={(event) => setRoleChoices((previous) => ({ ...previous, [account.id]: event.target.value }))}><option value="" disabled>Choose a role</option>{Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button className="secondary-button" disabled={account.id === currentUid || account.active === false || busyAction === `role-${account.id}` || !(roleChoices[account.id] || account.role) || (roleChoices[account.id] || account.role) === account.role} onClick={() => run(`role-${account.id}`, () => onRequest({ action: "role", targetUid: account.id, role: roleChoices[account.id] }))}>{busyAction === `role-${account.id}` ? "Submitting…" : "Request"}</button></div>}</td><td>{protectedUser ? <span className="protected-account-badge">Protected</span> : <button className="danger-button" disabled={account.id === currentUid || account.active === false || busyAction === `delete-${account.id}`} onClick={() => requestRemoval(account)}>{busyAction === `delete-${account.id}` ? "Submitting…" : "Request removal"}</button>}</td>{role === "ceo_director" && <td><button className="secondary-button" disabled={!account.email || busyAction === `reset-${account.id}`} onClick={() => run(`reset-${account.id}`, () => onResetPassword(account.email))}>{busyAction === `reset-${account.id}` ? "Sending…" : "Send reset link"}</button></td>}</tr>; })}</tbody></table></div></section>
+    <section className="panel account-panel"><div className="panel-heading"><div><h2>Request New Account</h2><p>The role is assigned after two approvals and the user’s first sign-in.</p></div></div><form className="account-create-form" onSubmit={(event) => { event.preventDefault(); run("create", async () => { await onRequest({ action: "create", email: email.trim(), role: newRole }); setEmail(""); }); }}><label>Email address<input type="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@preciseway.com.au" /></label><label>Access role<select value={newRole} onChange={(event) => setNewRole(event.target.value)}>{Object.entries(ROLE_LABELS).filter(([value]) => value !== "admin").map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="primary-button" disabled={busyAction === "create"}>{busyAction === "create" ? "Submitting…" : "Request account"}</button></form></section>
     <section className="panel account-panel"><div className="panel-heading"><div><h2>Approval queue</h2><p>Each request needs approval from a second authorized person.</p></div><span className="panel-count">{pendingRequests.length} pending</span></div>{pendingRequests.length === 0 ? <div className="admin-empty">No account changes are waiting for approval.</div> : <div className="request-list">{pendingRequests.map((item) => {
       const approved = (item.approvals || []).some((approval) => approval.uid === currentUid);
       const details = item.action === "create" ? `${item.targetEmail} · ${ROLE_LABELS[item.targetRole] || item.targetRole}` : `${item.targetEmail} · ${item.action === "delete" ? "delete account" : `change access to ${ROLE_LABELS[item.targetRole] || item.targetRole}`}`;
-      return <article className="request-row" key={item.id}><div><strong>{details}</strong><span>Requested by {item.requestedByEmail || item.requestedBy} · {(item.approvals || []).length}/2 approvals · {item.status}</span></div><button className="primary-button" disabled={item.status !== "pending" || approved || busyAction === `approve-${item.id}`} onClick={() => run(`approve-${item.id}`, () => onApprove(item.id))}>{approved ? "Your approval recorded" : item.status !== "pending" ? "Applying…" : busyAction === `approve-${item.id}` ? "Approving…" : "Approve"}</button></article>;
+      return <article className="request-row" key={item.id}><div><strong>{details}</strong><span>Requested by {item.requestedByEmail || item.requestedBy} · {(item.approvals || []).length}/2 approvals</span></div><div className="request-actions"><button className="primary-button" disabled={approved || busyAction === `approve-${item.id}`} onClick={() => run(`approve-${item.id}`, () => onApprove(item.id))}>{approved ? "Your approval recorded" : busyAction === `approve-${item.id}` ? "Approving…" : "Approve"}</button><button className="danger-button" disabled={approved || busyAction === `reject-${item.id}`} onClick={() => run(`reject-${item.id}`, () => onReject(item.id))}>{busyAction === `reject-${item.id}` ? "Saving…" : "Not approved"}</button></div></article>;
     })}</div>}</section>
-    <section className="panel account-panel"><div className="panel-heading"><div><h2>Recent account requests</h2><p>After approval, the Director sets the new user's password here.</p></div></div><div className="table-wrap"><table className="admin-table"><thead><tr><th>REQUEST</th><th>REQUESTOR</th><th>APPROVALS</th><th>STATUS</th><th>LOGIN PASSWORD</th></tr></thead><tbody>{requests.filter((item) => !["pending", "processing"].includes(item.status)).slice(0, 30).map((item) => <tr key={item.id}><td>{item.action} · {item.targetEmail}</td><td>{item.requestedByEmail || item.requestedBy}</td><td>{(item.approvals || []).length}/2</td><td><span className={`request-status ${item.status}`}>{item.status}</span></td><td>{loginSetupCell(item)}</td></tr>)}</tbody></table></div></section>
+    <section className="panel account-panel"><div className="panel-heading"><div><h2>Not approved</h2><p>Declined requests remain here for review. No account or access change was applied.</p></div><span className="panel-count">{rejectedRequests.length} declined</span></div>{rejectedRequests.length === 0 ? <div className="admin-empty">There are no declined account requests.</div> : <div className="request-list">{rejectedRequests.slice(0, 20).map((item) => <article className="request-row" key={item.id}><div><strong>{item.action} · {item.targetEmail}</strong><span>Declined by {item.rejectedByEmail || "authorized user"} · Requested by {item.requestedByEmail || item.requestedBy}</span></div><span className="request-status rejected">Not approved</span></article>)}</div>}</section>
+    <section className="panel account-panel"><div className="panel-heading"><div><h2>Recent account requests</h2><p>Approved account logins are set by the Director. Passwords are never shown or stored here.</p></div></div><div className="table-wrap"><table className="admin-table"><thead><tr><th>REQUEST</th><th>REQUESTOR</th><th>APPROVALS</th><th>STATUS</th><th>LOGIN SETUP</th></tr></thead><tbody>{recentRequests.map((item) => <tr key={item.id}><td>{item.action} · {item.targetEmail}</td><td>{item.requestedByEmail || item.requestedBy}</td><td>{(item.approvals || []).length}/2</td><td><span className={`request-status ${item.status}`}>{item.status}</span></td><td>{loginSetupCell(item)}</td></tr>)}</tbody></table></div></section>
   </>;
 }
 
@@ -639,6 +727,7 @@ const AUDIT_FIELD_LABELS = {
   deleted: "Ledger status",
   name: "Supplier name",
   category: "Supplier group",
+  costGroup: "Cost category",
   email: "Email address",
   role: "Access role",
   active: "App access",
@@ -657,7 +746,7 @@ const AUDIT_FIELD_LABELS = {
   approvals: "Approvals received",
 };
 const AUDIT_FIELDS = {
-  entries: ["supplier", "date", "type", "ref", "projectCode", "poNumber", "description", "debit", "credit", "deleted"],
+  entries: ["supplier", "costGroup", "date", "type", "ref", "projectCode", "poNumber", "description", "debit", "credit", "deleted"],
   suppliers: ["name", "category"],
   users: ["email", "role", "active"],
   periods: ["month", "locked", "lockedByEmail", "lockedAt", "unlockedByEmail", "unlockedAt"],
@@ -692,10 +781,11 @@ function auditActionLabel(item) {
   if (item.collection === "entries") return ({ create: "Entry added", update: "Entry updated", delete: "Entry removed" })[item.action] || "Entry changed";
   if (item.collection === "suppliers") return "Supplier added";
   if (item.collection === "periods") return item.action === "unlock" ? "Month unlocked" : "Month locked";
-  if (item.collection === "users") return ({ create: "Account created", "role-change": "Access role changed", "revoke-access": "App access revoked" })[item.action] || "Account changed";
+  if (item.collection === "users") return ({ create: "Account created", "role-change": "Access role changed", "revoke-access": "App access revoked", "password-change": "Password changed" })[item.action] || "Account changed";
   if (item.collection === "userChangeRequests") {
     if (item.action === "create") return "Account change requested";
     if (item.action === "provision-login") return "Login created";
+    if (item.action === "rejection") return "Account request declined";
     if (item.after?.status === "approved") return "Second approval recorded";
     if (item.after?.status === "ready") return "Login setup completed";
     if (item.after?.status === "completed") return "Account setup completed";
@@ -724,6 +814,7 @@ function auditStatusLabel(value) {
     approved: "Approved; waiting for password setup",
     ready: "Login created; waiting for first sign-in",
     completed: "Complete",
+    rejected: "Not approved",
   })[value] || value;
 }
 function auditValueLabel(field, value) {
@@ -852,6 +943,7 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
   const [weekValue, setWeekValue] = useState(isoWeekValue());
   const [customStart, setCustomStart] = useState(`${month}-01`);
   const [customEnd, setCustomEnd] = useState(`${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`);
+  const indirect = category === "indirect";
   const lockedMonths = new Set(periods.filter((period) => period.locked).map((period) => period.id));
   const isDateLocked = (date) => lockedMonths.has(date?.slice(0, 7));
   const selectedYear = month.slice(0, 4);
@@ -859,79 +951,154 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
   const weekRange = periodMode === "week" ? isoWeekRange(weekValue) : null;
   const customRangeValid = Boolean(customStart && customEnd && customStart <= customEnd);
   const range = periodMode === "week" ? weekRange : periodMode === "custom" && customRangeValid ? { start: customStart, end: customEnd } : null;
-  const periodLabel = periodMode === "year" ? selectedYear
-    : periodMode === "month" ? monthLabel(month)
-      : range ? dateRangeLabel(range.start, range.end) : "Choose a valid date range";
-  const defaultEntryDate = periodMode === "month" ? `${month}-01`
-    : periodMode === "year" ? `${selectedYear}-01-01` : range?.start || "";
-  const periodEntries = currentEntries.filter((entry) => {
-    if (periodMode === "year") return entry.date?.slice(0, 4) === selectedYear;
-    if (periodMode === "month") return entry.date?.slice(0, 7) === month;
-    return Boolean(range && entry.date >= range.start && entry.date <= range.end);
-  });
+  const periodLabel = periodMode === "year" ? selectedYear : periodMode === "month" ? monthLabel(month) : range ? dateRangeLabel(range.start, range.end) : "Choose a valid date range";
+  const defaultEntryDate = periodMode === "month" ? `${month}-01` : periodMode === "year" ? `${selectedYear}-01-01` : range?.start || "";
+  const periodEntries = currentEntries.filter((entry) => periodMode === "year" ? entry.date?.slice(0, 4) === selectedYear : periodMode === "month" ? entry.date?.slice(0, 7) === month : Boolean(range && entry.date >= range.start && entry.date <= range.end));
   const ledgerName = CATEGORY_LABELS[category];
   const ledgerRunningBalance = entries.filter((entry) => entry.category === category && (!selectedSupplier || entry.supplier === selectedSupplier)).reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0);
   const expenses = periodEntries.reduce((sum, entry) => sum + Number(entry.debit || 0), 0);
   const payments = periodEntries.reduce((sum, entry) => sum + Number(entry.credit || 0), 0);
-  const sortedAll = entries.filter((entry) => entry.category === category && (!selectedSupplier || entry.supplier === selectedSupplier))
-    .slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+  const sortedAll = entries.filter((entry) => entry.category === category && (!selectedSupplier || entry.supplier === selectedSupplier)).slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
   const balances = new Map(); const runningBySupplier = new Map();
   for (const entry of sortedAll) {
     const running = (runningBySupplier.get(entry.supplier) || 0) + Number(entry.credit || 0) - Number(entry.debit || 0);
-    runningBySupplier.set(entry.supplier, running);
-    balances.set(entry.id, running);
+    runningBySupplier.set(entry.supplier, running); balances.set(entry.id, running);
   }
+  const periodName = periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
   return <>
-    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">SUPPLIER CONTROL</div><h1>{ledgerName}</h1><p>Track invoices, payments, and running balances by supplier.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="week">Week</option><option value="year">Full year</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print ledger</button></div></div>
+    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">{indirect ? "INDIRECT COST CONTROL" : "SUPPLIER CONTROL"}</div><h1>{ledgerName}</h1><p>{indirect ? "Select a cost category, record invoices or payments, and track its balance." : "Track invoices, payments, and running balances by supplier."}</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="week">Week</option><option value="year">Full year</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print ledger</button></div></div>
     <div className="summary-strip"><div><span className="strip-label">{periodMode === "year" ? "Year" : periodMode === "month" ? "Month" : periodMode === "week" ? "Week" : "Date range"}</span><strong>{periodLabel}</strong></div><div><span className="strip-label">Transactions</span><strong>{periodEntries.length}</strong></div><div><span className="strip-label">Expenses</span><strong>{CURRENCY.format(expenses)}</strong></div><div><span className="strip-label">Payments</span><strong>{CURRENCY.format(payments)}</strong></div><div><span className="strip-label">Outstanding balance</span><strong>{formatAmount(ledgerRunningBalance)}</strong></div></div>
     <section className="panel ledger-panel">
-      <div className="panel-heading"><div><h2>Supplier transactions</h2><p>Choose a supplier to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />Add entry</button>}</div></div>
+      <div className="panel-heading"><div><h2>{indirect ? "Indirect cost transactions" : "Supplier transactions"}</h2><p>Choose a {indirect ? "cost item" : "supplier"} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && !indirect && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />Add supplier</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />Add entry</button>}</div></div>
       {periodMode === "month" && lockedMonths.has(month) && <div className="locked-period-banner"><Icon name="lock" />This month is locked. Entries cannot be added, edited, or deleted until an authorized person unlocks it.</div>}
-      <div className="filters-row"><label className="filter-control"><span>Supplier</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All suppliers</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
-      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range"}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className="ledger-table"><thead><tr>{!selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th><th>PROJECT CODE</th><th>PO #</th><th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td><td className="description-cell">{entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={selectedSupplier ? 6 : 7}>{periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
+      <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {indirect ? "cost items" : "suppliers"}</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
+      {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>SUPPLIER</th>}<th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th><th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}<td className="date-cell">{formatDate(entry.date)}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{indirect ? <><strong>{INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier}</strong>{entry.description ? ` · ${entry.description}` : ""}</> : entry.description || "—"}</td><td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={indirect ? 4 : selectedSupplier ? 6 : 7}>{periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(ledgerRunningBalance)}</td>{canEdit && <td />}</tr></tfoot></table></div>}
       <div className="table-footnote"><Icon name="lock" />Changes are recorded in the permanent audit log. Deletion requires confirmation.</div>
     </section>
   </>;
 }
 
-function SummaryPage({ category, setCategory, month, setMonth, entries, suppliers, isMonthLocked, canManagePeriods, onTogglePeriodLock }) {
-  const categoryEntries = entries.filter((entry) => entry.category === category);
-  const months = [month];
-  const rows = suppliers.map((supplier) => {
-    const cells = months.map((period) => {
-      const subset = categoryEntries.filter((entry) => entry.supplier === supplier && entry.date?.slice(0, 7) === period);
-      const expense = subset.reduce((sum, entry) => sum + Number(entry.debit || 0), 0);
-      const payment = subset.reduce((sum, entry) => sum + Number(entry.credit || 0), 0);
-      const monthEndBalance = categoryEntries
-        .filter((entry) => entry.supplier === supplier && entry.date <= `${period}-31`)
-        .reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0);
-      return { expense, payment, balance: monthEndBalance };
-    });
-    return { supplier, cells };
-  });
-  const totals = months.map((period) => {
-    const monthEntries = categoryEntries.filter((entry) => entry.date?.slice(0, 7) === period);
+function SummaryPage({ category, setCategory, month, setMonth, entries, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock }) {
+  const [periodMode, setPeriodMode] = useState("month");
+  const [weekValue, setWeekValue] = useState(isoWeekValue());
+  const [customStart, setCustomStart] = useState(`${month}-01`);
+  const [customEnd, setCustomEnd] = useState(`${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`);
+  const selectedYear = month.slice(0, 4);
+  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), selectedYear])].sort((a, b) => b.localeCompare(a));
+  const weekRange = periodMode === "week" ? isoWeekRange(weekValue) : null;
+  const validCustom = Boolean(customStart && customEnd && customStart <= customEnd);
+  const range = periodMode === "week" ? weekRange : periodMode === "custom" && validCustom ? { start: customStart, end: customEnd } : null;
+  const start = periodMode === "year" ? `${selectedYear}-01-01` : periodMode === "month" ? `${month}-01` : range?.start || "";
+  const end = periodMode === "year" ? `${selectedYear}-12-31` : periodMode === "month" ? `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}` : range?.end || "";
+  const periodLabel = periodMode === "year" ? selectedYear : periodMode === "month" ? monthLabel(month) : range ? dateRangeLabel(range.start, range.end) : "Choose a valid date range";
+  const periodEntries = entries.filter((entry) => entry.category === category && start && end && entry.date >= start && entry.date <= end);
+  const suppliersWithEntries = [...new Set(periodEntries.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rows = suppliersWithEntries.map((supplier) => {
+    const subset = periodEntries.filter((entry) => entry.supplier === supplier);
+    const history = entries.filter((entry) => entry.category === category && entry.supplier === supplier && entry.date <= end);
     return {
-      expense: monthEntries.reduce((sum, entry) => sum + Number(entry.debit || 0), 0),
-      payment: monthEntries.reduce((sum, entry) => sum + Number(entry.credit || 0), 0),
-      balance: categoryEntries.filter((entry) => entry.date <= `${period}-31`).reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0),
+      supplier,
+      expense: subset.reduce((sum, entry) => sum + Number(entry.debit || 0), 0),
+      payment: subset.reduce((sum, entry) => sum + Number(entry.credit || 0), 0),
+      balance: history.reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0),
     };
   });
-  const totalActivity = categoryEntries.filter((entry) => months.includes(entry.date?.slice(0, 7))).length;
+  const totals = rows.reduce((total, row) => ({ expense: total.expense + row.expense, payment: total.payment + row.payment, balance: total.balance + row.balance }), { expense: 0, payment: 0, balance: 0 });
+  const periodKind = periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
   return <>
-    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">MONTH END REPORTING</div><h1>Monthly summary</h1><p>Review supplier expenses, payments, and balance by month.</p></div><div className="heading-actions"><MonthPicker value={month} onChange={setMonth} />{canManagePeriods && <button className="secondary-button" onClick={() => onTogglePeriodLock(!isMonthLocked)}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
-    {isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}
-    <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => setCategory("frequent")}>Frequent suppliers</button><button className={category === "occasional" ? "selected" : ""} onClick={() => setCategory("occasional")}>Occasional suppliers</button></div><span className="summary-period">Summary for {monthLabel(month)}</span></div>
-    <div className="stats-grid summary-stats"><StatCard label={`${monthLabel(month)} expenses`} amount={CURRENCY.format(totals[0].expense)} icon="arrowDown" tone="peach" /><StatCard label={`${monthLabel(month)} payments`} amount={CURRENCY.format(totals[0].payment)} icon="arrowUp" tone="mint" /><StatCard label="Current balance" amount={formatAmount(totals[0].balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(totalActivity)} icon="chart" tone="sand" /></div>
-    <section className="panel summary-panel"><div className="panel-heading"><div><h2>{CATEGORY_LABELS[category]}</h2><p>Expenses and payments are totals for the selected month; balance is cumulative to month end.</p></div></div><div className="table-wrap"><table className="summary-table"><thead><tr><th className="supplier-summary-head" rowSpan="2">SUPPLIER</th>{months.map((period) => <th key={period} colSpan="3" className="month-group">{monthLabel(period).toUpperCase()}</th>)}</tr><tr>{months.flatMap((period) => [<th key={`${period}-expense`}>EXPENSE</th>, <th key={`${period}-payment`}>PAYMENT</th>, <th key={`${period}-balance`}>BALANCE</th>])}</tr><tr className="total-row"><th>ALL SUPPLIERS</th>{totals.flatMap((item, index) => [<th key={`te${index}`} className="num">{formatAmount(item.expense)}</th>, <th key={`tp${index}`} className="num">{formatAmount(item.payment)}</th>, <th key={`tb${index}`} className="num">{formatAmount(item.balance)}</th>])}</tr></thead><tbody>{rows.map(({ supplier, cells }) => <tr key={supplier}><td className="supplier-name-cell">{supplier}</td>{cells.flatMap((cell, index) => [<td key={`e${index}`} className="num">{formatAmount(cell.expense)}</td>, <td key={`p${index}`} className="num">{formatAmount(cell.payment)}</td>, <td key={`b${index}`} className="num balance-cell">{formatAmount(cell.balance)}</td>])}</tr>)}</tbody></table></div><div className="table-footnote"><Icon name="info" />Shows only the selected month. Balance carries forward from earlier months. All amounts are in AUD.</div></section>
+    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">CASH FLOW REPORTING</div><h1>Monthly summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">Year</option><option value="week">Week</option><option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{periodMode === "month" && canManagePeriods && <button className="secondary-button" onClick={() => onTogglePeriodLock(!isMonthLocked)}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
+    {periodMode === "month" && isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}
+    <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => setCategory("frequent")}>Frequent suppliers</button><button className={category === "indirect" ? "selected" : ""} onClick={() => setCategory("indirect")}>Indirect costs</button><button className={category === "occasional" ? "selected" : ""} onClick={() => setCategory("occasional")}>Occasional suppliers</button></div><span className="summary-period">{periodLabel} · {rows.length} {rows.length === 1 ? "supplier" : "suppliers"} with entries</span></div>
+    <div className="stats-grid summary-stats"><StatCard label={`${periodLabel} expenses`} amount={CURRENCY.format(totals.expense)} icon="arrowDown" tone="peach" /><StatCard label={`${periodLabel} payments`} amount={CURRENCY.format(totals.payment)} icon="arrowUp" tone="mint" /><StatCard label="Balance at period end" amount={formatAmount(totals.balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(periodEntries.length)} icon="chart" tone="sand" /></div>
+    <section className="panel summary-panel"><div className="panel-heading"><div><h2>{CATEGORY_LABELS[category]}</h2><p>Only suppliers with transactions in this {periodKind} are shown. Balances include earlier activity through {end || "the selected period"}.</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>SUPPLIER / COST ITEM</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD.</div></section>
   </>;
+}
+
+function SettingsPage({ user, colorMode, setColorMode, colorScheme, setColorScheme, onChangePassword }) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault(); setError(""); setMessage("");
+    if (newPassword !== confirmPassword) { setError("The new passwords do not match."); return; }
+    setBusy(true);
+    try { await onChangePassword(currentPassword, newPassword); setCurrentPassword(""); setNewPassword(""); setConfirmPassword(""); setMessage("Your password has been updated."); }
+    catch (problem) { setError(errorMessage(problem)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <div className="page-heading"><div><div className="eyebrow dark">PERSONAL PREFERENCES</div><h1>Settings</h1><p>Change your password and choose how PW Cash Flow looks on this device.</p></div></div>
+    <div className="settings-grid">
+      <section className="panel settings-panel"><div className="panel-heading"><div><h2>Change password</h2><p>Confirm your current password before saving a new one.</p></div></div><form className="settings-form" onSubmit={submit}><label>Signed-in account<input value={user.email || ""} disabled /></label><label>Current password<input type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label><label>New password<input type="password" autoComplete="new-password" minLength={6} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={6} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>{error && <div className="form-error">{error}</div>}{message && <div className="form-success">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? "Updating…" : "Change password"}</button></form></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h2>Appearance</h2><p>These preferences are saved in this browser for your account session.</p></div></div><div className="settings-form"><label>Colour scheme<select value={colorScheme} onChange={(event) => setColorScheme(event.target.value)}><option value="teal">Teal</option><option value="blue">Blue</option><option value="forest">Forest</option><option value="amber">Amber</option></select></label><label>Display mode<select value={colorMode} onChange={(event) => setColorMode(event.target.value)}><option value="light">Light</option><option value="dark">Dark</option></select></label></div></section>
+    </div>
+  </>;
+}
+
+function xmlEscape(value) {
+  return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+function downloadExcelWorkbook(allEntries) {
+  const categories = [
+    { key: "frequent", title: "Frequent Summary" },
+    { key: "indirect", title: "Indirect Summary" },
+    { key: "occasional", title: "Occasional Summary" },
+  ];
+  const sheets = [];
+  for (const { key, title } of categories) {
+    const subset = allEntries.filter((entry) => entry.category === key);
+    const suppliers = [...new Set(subset.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const rows = [["Supplier / Cost Item", ...(key === "indirect" ? ["Cost Group"] : []), "Expenses", "Payments", "Balance", "Transactions"]];
+    for (const supplier of suppliers) {
+      const supplierRows = subset.filter((entry) => entry.supplier === supplier);
+      const expense = supplierRows.reduce((sum, entry) => sum + Number(entry.debit || 0), 0);
+      const payment = supplierRows.reduce((sum, entry) => sum + Number(entry.credit || 0), 0);
+      const balance = payment - expense;
+      rows.push([supplier, ...(key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || supplierRows[0]?.costGroup || "Custom costs"] : []), expense, payment, balance, supplierRows.length]);
+      const sorted = supplierRows.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+      let running = 0;
+      const detailRows = [["Date", "Type", "Reference", "Project Code", "PO #", "Description", "Debit", "Credit", "Balance"]];
+      for (const entry of sorted) {
+        running += Number(entry.credit || 0) - Number(entry.debit || 0);
+        const description = key === "indirect" ? [INDIRECT_ACCOUNTS.find((item) => item.account === entry.supplier)?.item || entry.supplier, entry.description].filter(Boolean).join(" — ") : entry.description;
+        detailRows.push([entry.date, entry.type, entry.ref, entry.projectCode, entry.poNumber, description, Number(entry.debit || 0), Number(entry.credit || 0), running]);
+      }
+      sheets.push({ name: `${key === "frequent" ? "Frequent" : key === "indirect" ? "Indirect" : "Occasional"} - ${supplier}`, rows: detailRows });
+    }
+    rows.push(["TOTAL", ...(key === "indirect" ? [""] : []), subset.reduce((sum, entry) => sum + Number(entry.debit || 0), 0), subset.reduce((sum, entry) => sum + Number(entry.credit || 0), 0), subset.reduce((sum, entry) => sum + Number(entry.credit || 0) - Number(entry.debit || 0), 0), subset.length]);
+    sheets.unshift({ name: title, rows });
+  }
+  const usedNames = new Set();
+  const uniqueName = (raw) => {
+    const base = raw.replace(/[\\/?:*\[\]]/g, " ").trim().slice(0, 31) || "Supplier";
+    let name = base; let counter = 2;
+    while (usedNames.has(name.toLowerCase())) { const suffix = ` ${counter++}`; name = `${base.slice(0, 31 - suffix.length)}${suffix}`; }
+    usedNames.add(name.toLowerCase()); return name;
+  };
+  const worksheetXml = (sheet) => {
+    const name = uniqueName(sheet.name);
+    const rowXml = sheet.rows.map((row) => `<Row>${row.map((value) => {
+      const type = typeof value === "number" && Number.isFinite(value) ? "Number" : "String";
+      const data = type === "Number" ? String(value) : xmlEscape(value);
+      return `<Cell><Data ss:Type="${type}">${data}</Data></Cell>`;
+    }).join("")}</Row>`).join("");
+    return `<Worksheet ss:Name="${xmlEscape(name)}"><Table>${rowXml}</Table></Worksheet>`;
+  };
+  const workbook = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${sheets.map(worksheetXml).join("")}</Workbook>`;
+  const blob = new Blob([workbook], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a"); link.href = url; link.download = `PW-Cash-Flow-${new Date().toISOString().slice(0, 10)}.xls`; link.click();
+  URL.revokeObjectURL(url);
 }
 
 function MonthPicker({ value, onChange }) {
   return <label className="month-picker"><span><Icon name="calendar" />Reporting month</span><input type="month" value={value} onChange={(event) => event.target.value && onChange(event.target.value)} /></label>;
 }
 
-function EntryModal({ entry, suppliers, selectedSupplier, month, lockedMonths, onClose, onSave }) {
+function EntryModal({ category, entry, suppliers, selectedSupplier, month, lockedMonths, onClose, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState({
@@ -940,6 +1107,7 @@ function EntryModal({ entry, suppliers, selectedSupplier, month, lockedMonths, o
     projectCode: entry?.projectCode || "", poNumber: entry?.poNumber || "", description: entry?.description || "",
     debit: entry?.debit ? String(entry.debit) : "", credit: entry?.credit ? String(entry.credit) : "",
   });
+  const selectedIndirectAccount = INDIRECT_ACCOUNTS.find((item) => item.account === fields.supplier);
   function change(key, value) { setFields((previous) => ({ ...previous, [key]: value })); }
   function changeAmount(side, value) {
     setFields((previous) => ({ ...previous, debit: side === "debit" ? value : "", credit: side === "credit" ? value : "" }));
@@ -954,7 +1122,7 @@ function EntryModal({ entry, suppliers, selectedSupplier, month, lockedMonths, o
     catch (problem) { setError(errorMessage(problem)); }
     finally { setBusy(false); }
   }
-  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card entry-modal"><div className="modal-heading"><div><span className="eyebrow dark">SUPPLIER LEDGER</span><h2>{entry ? "Edit entry" : "Add entry"}</h2><p>Enter the transaction details below.</p></div><button className="close-button" onClick={onClose} aria-label="Close">×</button></div><form onSubmit={submit}><div className="form-grid"><label className="wide">Supplier<select required value={fields.supplier} onChange={(event) => change("supplier", event.target.value)}>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><label>Date<input type="date" required value={fields.date} onChange={(event) => change("date", event.target.value)} /></label><label>Reference<input maxLength="80" value={fields.ref} onChange={(event) => change("ref", event.target.value)} placeholder="Invoice or receipt ref" /></label><label>Project code<input maxLength="40" value={fields.projectCode} onChange={(event) => change("projectCode", event.target.value)} placeholder="e.g. 22195" /></label><label>PO #<input maxLength="40" value={fields.poNumber} onChange={(event) => change("poNumber", event.target.value)} placeholder="Purchase order number" /></label><label>Debit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.debit} onChange={(event) => changeAmount("debit", event.target.value)} placeholder="Expense amount" /></label><label>Credit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.credit} onChange={(event) => changeAmount("credit", event.target.value)} placeholder="Payment amount" /></label><div className="amount-side-hint wide"><Icon name="info" />Enter an amount in either Debit or Credit. Filling one clears the other; Debit records an EXPENSE and Credit records a PAYMENT.</div><label className="wide">Description<input maxLength="200" value={fields.description} onChange={(event) => change("description", event.target.value)} placeholder="Short transaction description" /></label></div>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Removed entries stay in the audit history</span><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : entry ? "Save changes" : "Add entry"}</button></div></form></section></div>;
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card entry-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "INDIRECT COST LEDGER" : "SUPPLIER LEDGER"}</span><h2>{entry ? "Edit entry" : "Add entry"}</h2><p>Enter the transaction details below.</p></div><button className="close-button" onClick={onClose} aria-label="Close">×</button></div><form onSubmit={submit}><div className="form-grid"><label className="wide">{category === "indirect" ? "Cost item" : "Supplier"}<select required value={fields.supplier} onChange={(event) => change("supplier", event.target.value)}>{category === "indirect" ? <>{INDIRECT_GROUPS.map(({ group, items }) => <optgroup key={group} label={group}>{items.map((item) => <option key={item.account} value={item.account}>{item.item}{item.frequency ? ` · ${item.frequency}` : ""}</option>)}</optgroup>)}{suppliers.filter((item) => !INDIRECT_ACCOUNTS.some((standard) => standard.account === item)).map((item) => <option key={item} value={item}>{item}</option>)}</> : suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>{category === "indirect" && selectedIndirectAccount?.frequency && <span className="field-hint">Frequency: {selectedIndirectAccount.frequency}</span>}</label><label>Date<input type="date" required value={fields.date} onChange={(event) => change("date", event.target.value)} /></label><label>Reference<input maxLength="80" value={fields.ref} onChange={(event) => change("ref", event.target.value)} placeholder="Invoice or receipt ref" /></label>{category !== "indirect" && <><label>Project code<input maxLength="40" value={fields.projectCode} onChange={(event) => change("projectCode", event.target.value)} placeholder="e.g. 22195" /></label><label>PO #<input maxLength="40" value={fields.poNumber} onChange={(event) => change("poNumber", event.target.value)} placeholder="Purchase order number" /></label></>}<label>Debit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.debit} onChange={(event) => changeAmount("debit", event.target.value)} placeholder="Expense amount" /></label><label>Credit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.credit} onChange={(event) => changeAmount("credit", event.target.value)} placeholder="Payment amount" /></label><div className="amount-side-hint wide"><Icon name="info" />Enter an amount in either Debit or Credit. Filling one clears the other; Debit records an EXPENSE and Credit records a PAYMENT.</div><label className="wide">Description<input maxLength="200" value={fields.description} onChange={(event) => change("description", event.target.value)} placeholder={category === "indirect" ? "Invoice details or notes" : "Short transaction description"} /></label></div>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Removed entries stay in the audit history</span><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : entry ? "Save changes" : "Add entry"}</button></div></form></section></div>;
 }
 
 function SupplierModal({ onClose, onSave }) {
@@ -1000,7 +1168,7 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
       <div className="modal-heading"><div><span className="eyebrow dark">BULK LEDGER ENTRY</span><h2 id="import-title">Import transactions</h2><p>{CATEGORY_LABELS[category]} · review the rows before saving.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
       <form onSubmit={submit}>
         <div className="import-controls">
-          <label>Supplier<select required value={supplier} onChange={(event) => setSupplier(event.target.value)}>{suppliers.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+          <label>{category === "indirect" ? "Cost item" : "Supplier"}<select required value={supplier} onChange={(event) => setSupplier(event.target.value)}>{suppliers.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
           <label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} /></label>
         </div>
         {fileName && <div className="import-file-name">Loaded: {fileName}</div>}
@@ -1172,6 +1340,8 @@ function Icon({ name }) {
     wallet: <><rect x="3" y="5" width="18" height="15" rx="2" /><path d="M3 9h18M16 14h2" /><path d="M6 5V3h12v2" /></>,
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 17h.01" /></>,
     print: <><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 14h12v7H6zM18 12h.01" /></>,
+    download: <><path d="M12 3v12M7 10l5 5 5-5M4 20h16" /></>,
+    settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.8 3.12-.08-.02a1.7 1.7 0 0 0-1.77.63l-.04.07h-3.6l-.04-.07a1.7 1.7 0 0 0-1.77-.63l-.08.02-1.8-3.12.06-.06A1.7 1.7 0 0 0 9.2 15l-.08-.04v-3.92l.08-.04a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.8-3.12.08.02a1.7 1.7 0 0 0 1.77-.63l.04-.07h3.6l.04.07a1.7 1.7 0 0 0 1.77.63l.08-.02 1.8 3.12-.06.06A1.7 1.7 0 0 0 19.4 11l.08.04v3.92z" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
     edit: <><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20z" /></>,
     trash: <><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" /></>,
