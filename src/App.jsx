@@ -44,6 +44,7 @@ const DEFAULT_TAX_EMPLOYEES = [
   "Sington Cao", "Yasir Mehmood", "Keelan Tamanui", "Micheal Speelman", "Imran Hanslo", "Omer Yasin",
 ].map((name) => ({ id: `default_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")}`, name }));
 const TAX_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];
+const TAX_MONTH_SHORT = ["JUL", "AUG", "SEPT", "OCT", "NOV", "DEC", "JAN", "FEB", "MAR", "APR", "MAY", "JUN"];
 const TAX_FIELDS = [
   { key: "ordinary", label: "Ordinary" }, { key: "paygTax", label: "PAYG Tax" },
   { key: "super", label: "Super" }, { key: "reimb", label: "Reimb" }, { key: "netPay", label: "Net Pay" },
@@ -1161,23 +1162,30 @@ function parseTaxImportText(text, defaultFinancialYear, employees) {
   const rows = parseDelimitedText(text, delimiter).filter((row) => row.some((cell) => cell.trim()));
   if (rows.length < 2) { result.errors.push("Add a header row and at least one payroll row."); return result; }
   const keyFor = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const headers = rows[0].map(keyFor);
-  const index = (...names) => headers.findIndex((header) => names.includes(header));
-  const columns = {
-    financialYear: index("financialyear", "fy"), month: index("month"), payPeriod: index("payperiod", "period"),
-    employee: index("employee", "employeename", "name"),
-    ordinary: index("ordinary"), paygTax: index("paygtax", "payg"), super: index("super"), reimb: index("reimb", "reimbursement"), netPay: index("netpay"),
-  };
-  if (columns.employee < 0 && rows.length >= 3 && columns.month >= 0 && columns.payPeriod >= 0) {
-    const fieldKeys = new Set(TAX_FIELDS.map((field) => field.key));
+  const indexIn = (row, ...names) => row.map(keyFor).findIndex((header) => names.includes(header));
+  const fieldKeyFor = (value) => ({ paygtax: "paygTax", payg: "paygTax", reimbursement: "reimb", netpay: "netPay" })[keyFor(value)] || keyFor(value);
+  const fieldKeys = new Set(TAX_FIELDS.map((field) => field.key));
+  const longHeaderIndex = rows.findIndex((row) => {
+    const headers = row.map(keyFor);
+    return ["month", "payperiod", "employee", "ordinary", "paygtax", "super", "reimb", "netpay"].every((key) => headers.includes(key));
+  });
+  const wideHeader = rows.map((row, headerIndex) => {
+    const monthColumn = indexIn(row, "month");
+    const payPeriodColumn = indexIn(row, "payperiod", "period");
+    if (monthColumn < 0 || payPeriodColumn < 0 || headerIndex === rows.length - 1) return null;
+    const fieldsRowIndex = rows.findIndex((candidate, index) => index > headerIndex && index <= headerIndex + 3 && candidate.filter((cell) => fieldKeys.has(fieldKeyFor(cell))).length >= 3);
+    return fieldsRowIndex < 0 ? null : { headerIndex, fieldsRowIndex, monthColumn, payPeriodColumn };
+  }).find(Boolean);
+
+  if (longHeaderIndex < 0 && wideHeader) {
+    const groupHeaders = rows[wideHeader.headerIndex];
+    const fieldHeaders = rows[wideHeader.fieldsRowIndex];
     const wideGroups = [];
     let currentEmployee = "";
-    const secondHeader = rows[1].map(keyFor);
-    const financialYearColumn = index("financialyear", "fy");
-    for (let column = columns.payPeriod + 1; column < Math.max(rows[0].length, rows[1].length); column += 1) {
-      const groupLabel = rows[0][column]?.trim() || "";
+    for (let column = wideHeader.payPeriodColumn + 1; column < Math.max(groupHeaders.length, fieldHeaders.length); column += 1) {
+      const groupLabel = groupHeaders[column]?.trim() || "";
       if (groupLabel && !["payperiodtotals", "totals", "srno", "month", "payperiod"].includes(keyFor(groupLabel))) currentEmployee = groupLabel;
-      const fieldKey = ({ paygtax: "paygTax", payg: "paygTax", reimbursement: "reimb", netpay: "netPay" })[secondHeader[column]] || secondHeader[column];
+      const fieldKey = fieldKeyFor(fieldHeaders[column] || "");
       if (!currentEmployee || !fieldKeys.has(fieldKey)) continue;
       let employeeGroup = wideGroups.find((group) => group.name.toLowerCase() === currentEmployee.toLowerCase());
       if (!employeeGroup) { employeeGroup = { name: currentEmployee, columns: {} }; wideGroups.push(employeeGroup); }
@@ -1185,21 +1193,32 @@ function parseTaxImportText(text, defaultFinancialYear, employees) {
     }
     const completeGroups = wideGroups.filter((group) => TAX_FIELDS.every((field) => Number.isInteger(group.columns[field.key])));
     if (!completeGroups.length) {
-      result.errors.push("Could not find employee groups with Ordinary, PAYG Tax, Super, Reimb, and Net Pay columns. Use the downloaded template or the two-row employee header from the Taxes table.");
+      result.errors.push("Could not find employee groups with Ordinary, PAYG Tax, Super, Reimb, and Net Pay columns. Use the downloaded template or the workbook’s two-row employee header.");
       return result;
     }
     const quote = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
     const longRows = ["FINANCIAL YEAR\tMONTH\tPAY PERIOD\tEMPLOYEE\tORDINARY\tPAYG TAX\tSUPER\tREIMB\tNET PAY"];
-    rows.slice(2).forEach((row) => {
-      if (!row.some((cell) => cell.trim())) return;
-      const rawFinancialYear = financialYearColumn >= 0 ? row[financialYearColumn] || "" : "";
+    rows.slice(wideHeader.fieldsRowIndex + 1).forEach((row) => {
+      const month = row[wideHeader.monthColumn] || "";
+      const payPeriod = row[wideHeader.payPeriodColumn] || "";
+      // The supplied workbook ends with a totals row that has no month or pay-period date.
+      if (!month.trim() || !payPeriod.trim() || keyFor(month) === "totals") return;
       for (const group of completeGroups) {
-        const values = [rawFinancialYear, row[columns.month] || "", row[columns.payPeriod] || "", group.name, ...TAX_FIELDS.map((field) => row[group.columns[field.key]] || "0")];
+        const values = [defaultFinancialYear, month, payPeriod, group.name, ...TAX_FIELDS.map((field) => row[group.columns[field.key]] || "0")];
         if (values.slice(1).some((value) => String(value).trim())) longRows.push(values.map(quote).join("\t"));
       }
     });
+    if (longRows.length === 1) { result.errors.push("No pay-period rows were found beneath the workbook headers."); return result; }
     return parseTaxImportText(longRows.join("\n"), defaultFinancialYear, employees);
   }
+
+  const headers = rows[Math.max(0, longHeaderIndex)].map(keyFor);
+  const index = (...names) => headers.findIndex((header) => names.includes(header));
+  const columns = {
+    financialYear: index("financialyear", "fy"), month: index("month"), payPeriod: index("payperiod", "period"),
+    employee: index("employee", "employeename", "name"),
+    ordinary: index("ordinary"), paygTax: index("paygtax", "payg"), super: index("super"), reimb: index("reimb", "reimbursement"), netPay: index("netpay"),
+  };
   const required = ["month", "payPeriod", "employee", "ordinary", "paygTax", "super", "reimb", "netPay"];
   const missing = required.filter((key) => columns[key] < 0);
   if (missing.length) { result.errors.push(`Missing required column${missing.length === 1 ? "" : "s"}: ${missing.map((key) => key === "payPeriod" ? "PAY PERIOD" : key === "paygTax" ? "PAYG TAX" : key === "netPay" ? "NET PAY" : key.toUpperCase()).join(", ")}.`); return result; }
@@ -1209,8 +1228,8 @@ function parseTaxImportText(text, defaultFinancialYear, employees) {
     employeeByName.set(employee.id.toLowerCase(), employee);
   });
   const groups = new Map();
-  rows.slice(1).forEach((row, offset) => {
-    const line = offset + 2;
+  rows.slice(longHeaderIndex + 1).forEach((row, offset) => {
+    const line = offset + longHeaderIndex + 2;
     try {
       const rawMonth = row[columns.month]?.trim() || "";
       const rawYear = columns.financialYear >= 0 ? row[columns.financialYear]?.trim() : "";
@@ -1228,7 +1247,7 @@ function parseTaxImportText(text, defaultFinancialYear, employees) {
         const numericMonth = /^\d{1,2}$/.test(rawMonth) ? Number(rawMonth) : 0;
         const monthIndex = numericMonth >= 1 && numericMonth <= 12
           ? (numericMonth >= 7 ? numericMonth - 7 : numericMonth + 5)
-          : TAX_MONTHS.findIndex((name) => name.toLowerCase() === rawMonth.toLowerCase());
+          : TAX_MONTHS.findIndex((name) => name.toLowerCase().startsWith(rawMonth.toLowerCase().slice(0, 3)));
         if (monthIndex < 0) throw new Error(`Invalid month “${rawMonth}”. Use a month name or YYYY-MM.`);
         monthKey = taxMonthKey(financialYear, monthIndex);
       }
@@ -1268,7 +1287,7 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
   const employees = useMemo(() => taxEmployeeList(storedEmployees), [storedEmployees]);
   const availableYears = useMemo(() => {
     const currentStart = Number(currentFinancialYear().slice(0, 4));
-    const values = Array.from({ length: 9 }, (_, index) => currentStart - 5 + index);
+    const values = Array.from({ length: currentStart + 4 - 2016 }, (_, index) => 2016 + index);
     taxPeriods.forEach((item) => {
       const start = Number(String(item.financialYear || "").slice(0, 4));
       if (Number.isFinite(start) && start > 0 && !values.includes(start)) values.push(start);
@@ -1328,6 +1347,7 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
       transaction.set(periodRef, after);
       transaction.set(auditRef, { collection: "taxPeriods", documentId: periodId, action: before ? "update" : "create", actorUid: user.uid, actorEmail, before, after, occurredAt: serverTimestamp() });
     });
+    setFinancialYear(values.financialYear);
     setEditingPeriod(null);
     setShowAddPeriod(false);
     onNotice(priorPeriod ? "Payroll period updated." : "Payroll period added.");
@@ -1382,31 +1402,41 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
 
   return <>
     <div className="page-heading taxes-page-heading"><div><div className="eyebrow dark">Payroll And Tax</div><h1>Taxes</h1><p>Review payroll by financial year and pay period, with totals for each employee.</p></div><div className="tax-year-picker"><label>Financial year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label></div></div>
-    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Each row totals all employees for the selected period. Existing entries stay available after an employee is removed.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} active employees</span>{canEdit && <><button className="secondary-button" onClick={() => setShowImport(true)}><Icon name="download" />Import payroll</button><button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button></>}</div></div>
+    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Add one pay period manually or import payroll from the employee wage-summary sheet. Past entries remain available after an employee is removed.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} active employees</span>{canEdit && <><button className="secondary-button" onClick={() => setShowImport(true)}><Icon name="download" />Import payroll</button><button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button></>}</div></div>
       {canEdit && <div className="tax-employee-management"><form className="tax-employee-form" onSubmit={addEmployee}><label>Add Employee<input maxLength={100} value={newEmployeeName} onChange={(event) => setNewEmployeeName(event.target.value)} placeholder="Employee name" /></label><button className="secondary-button" disabled={employeeBusy || !newEmployeeName.trim()}>{employeeBusy ? "Saving…" : "Add Employee"}</button></form><form className="tax-employee-form remove-tax-employee-form" onSubmit={(event) => { event.preventDefault(); removeEmployee(); }}><label>Remove Employee<select value={selectedEmployeeId} onChange={(event) => setSelectedEmployeeId(event.target.value)}><option value="">Choose an employee</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label><button className="secondary-button" disabled={employeeBusy || !selectedEmployeeId}><Icon name="trash" />Remove Employee</button></form>{employeeError && <div className="form-error tax-employee-error">{employeeError}</div>}</div>}
       <div className="table-wrap tax-table-wrap"><table className="tax-payroll-table"><thead><tr><th rowSpan="2">Sr. No.</th><th rowSpan="2">Month</th><th rowSpan="2">Pay Period</th><th className="tax-total-group" colSpan={TAX_FIELDS.length}>Pay Period Totals</th>{displayEmployees.map((employee) => <th key={employee.id} className={`tax-employee-group ${employee.archived ? "tax-archived-employee" : ""}`} colSpan={TAX_FIELDS.length}>{employee.name}{employee.archived ? " · Archived" : ""}</th>)}</tr><tr>{["totals", ...displayEmployees.map((employee) => employee.id)].map((employeeId) => TAX_FIELDS.map((field) => <th key={`${employeeId}-${field.key}`}>{field.label}</th>))}</tr></thead><tbody>{yearPeriods.map((period, index) => {
         const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, Object.values(period.employees || {}).reduce((sum, value) => sum + Number(value?.[key] || 0), 0)]));
-        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTHS[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
+        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTH_SHORT[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
       })}{yearPeriods.length > 0 && <tr className="tax-total-row"><td colSpan="3">FY Total</td>{TAX_FIELDS.map((field) => <td key={`year-total-${field.key}`} className="tax-total-cell">{CURRENCY.format(yearTotals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => {
         const total = yearPeriods.reduce((sum, period) => sum + Number(period.employees?.[employee.id]?.[field.key] || 0), 0);
         return <td key={`year-${employee.id}-${field.key}`}>{CURRENCY.format(total)}</td>;
       }))}</tr>}</tbody></table>{yearPeriods.length === 0 && <div className="admin-empty">No pay periods have been entered for FY {financialYear}.</div>}</div>
     </section>
-    {showAddPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} period={null} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
-    {editingPeriod && <TaxPeriodModal financialYear={financialYear} employees={displayEmployees} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
-    {showImport && <TaxImportModal financialYear={financialYear} employees={employees} onClose={() => setShowImport(false)} onImport={importTaxPeriods} />}
+    {showAddPeriod && <TaxPeriodModal financialYear={financialYear} availableYears={availableYears} employees={employees} period={null} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
+    {editingPeriod && <TaxPeriodModal financialYear={editingPeriod.financialYear || financialYear} availableYears={availableYears} employees={displayEmployees} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
+    {showImport && <TaxImportModal financialYear={financialYear} availableYears={availableYears} employees={displayEmployees} onClose={() => setShowImport(false)} onImport={importTaxPeriods} />}
   </>;
 }
 
-function TaxImportModal({ financialYear, employees, onClose, onImport }) {
+function TaxImportModal({ financialYear, availableYears, employees, onClose, onImport }) {
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState("");
+  const [selectedFinancialYear, setSelectedFinancialYear] = useState(financialYear);
+  const [selectedEmployee, setSelectedEmployee] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const parsed = useMemo(() => parseTaxImportText(text, financialYear, employees), [text, financialYear, employees]);
+  const parsed = useMemo(() => parseTaxImportText(text, selectedFinancialYear, employees), [text, selectedFinancialYear, employees]);
+  const selectedGroups = useMemo(() => {
+    if (!selectedEmployee) return [];
+    return parsed.groups.map((group) => {
+      const pickedEmployees = selectedEmployee === "__all__" ? group.employees : group.employees?.[selectedEmployee] ? { [selectedEmployee]: group.employees[selectedEmployee] } : {};
+      return { ...group, employees: pickedEmployees };
+    }).filter((group) => Object.keys(group.employees).length > 0);
+  }, [parsed.groups, selectedEmployee]);
+  const selectedRowCount = selectedGroups.reduce((sum, group) => sum + Object.keys(group.employees).length, 0);
   function downloadTemplate() {
     const header = "FINANCIAL YEAR,MONTH,PAY PERIOD,EMPLOYEE,ORDINARY,PAYG TAX,SUPER,REIMB,NET PAY\r\n";
-    const sample = `FY ${financialYear},July,01 Jul ${financialYear.slice(0, 4)} to 14 Jul ${financialYear.slice(0, 4)},${employees[0]?.name || "Employee Name"},0,0,0,0,0\r\n`;
+    const sample = `FY ${selectedFinancialYear},July,14/07/${selectedFinancialYear.slice(0, 4)},${employees[0]?.name || "Employee Name"},0,0,0,0,0\r\n`;
     const url = URL.createObjectURL(new Blob([header, sample], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a"); link.href = url; link.download = "tax-payroll-import-template.csv"; link.click(); URL.revokeObjectURL(url);
   }
@@ -1417,28 +1447,30 @@ function TaxImportModal({ financialYear, employees, onClose, onImport }) {
   }
   async function submit(event) {
     event.preventDefault(); setError("");
-    if (!parsed.rowCount || parsed.errors.length) return;
+    if (!selectedEmployee || !selectedRowCount || parsed.errors.length) return;
     setBusy(true);
-    try { await onImport(parsed.groups); onClose(); }
+    try { await onImport(selectedGroups); onClose(); }
     catch (problem) { setError(errorMessage(problem)); }
     finally { setBusy(false); }
   }
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
     <section className="modal-card import-modal tax-import-modal" role="dialog" aria-modal="true" aria-labelledby="tax-import-title">
-      <div className="modal-heading"><div><span className="eyebrow dark">FY {financialYear}</span><h2 id="tax-import-title">Import Payroll</h2><p>Upload or paste one row per employee for each pay period.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
+      <div className="modal-heading"><div><span className="eyebrow dark">Payroll Import</span><h2 id="tax-import-title">Import Payroll</h2><p>Choose the employee whose data is in the file, or import everyone together.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
       <form onSubmit={submit}>
+        <div className="tax-import-options"><label>Financial year<select value={selectedFinancialYear} onChange={(event) => setSelectedFinancialYear(event.target.value)} disabled={busy}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label><label>Whose data are you importing?<select required value={selectedEmployee} onChange={(event) => setSelectedEmployee(event.target.value)} disabled={busy}><option value="">Choose an employee</option><option value="__all__">All employees in this file</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}{employee.archived ? " · Archived" : ""}</option>)}</select></label></div>
         <div className="import-file-control"><label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} disabled={busy} /></label><button type="button" className="secondary-button import-template-button" onClick={downloadTemplate}><Icon name="download" />Download template</button></div>
         {fileName && <div className="import-file-name">Loaded: {fileName}</div>}
-        <label className="import-paste-label">Or paste rows from Excel<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="9" placeholder={`FINANCIAL YEAR\tMONTH\tPAY PERIOD\tEMPLOYEE\tORDINARY\tPAYG TAX\tSUPER\tREIMB\tNET PAY\nFY ${financialYear}\tJuly\t01 Jul ${financialYear.slice(0, 4)} to 14 Jul ${financialYear.slice(0, 4)}\t${employees[0]?.name || "Employee Name"}\t0\t0\t0\t0\t0`} disabled={busy} /></label>
-        {text.trim() && <div className="import-preview"><div className="import-summary"><div><strong>{parsed.rowCount}</strong><span>employee rows ready</span></div><div><strong>{parsed.groups.length}</strong><span>pay periods</span></div><div><strong>{parsed.errors.length}</strong><span>rows with errors</span></div></div>{parsed.errors.length > 0 && <div className="tax-import-errors">{parsed.errors.slice(0, 8).map((item) => <div key={item}>{item}</div>)}{parsed.errors.length > 8 && <div>And {parsed.errors.length - 8} more…</div>}</div>}</div>}
+        <label className="import-paste-label">Or paste the Excel rows<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="9" placeholder={`FINANCIAL YEAR\tMONTH\tPAY PERIOD\tEMPLOYEE\tORDINARY\tPAYG TAX\tSUPER\tREIMB\tNET PAY\nFY ${selectedFinancialYear}\tJUL\t14/07/${selectedFinancialYear.slice(0, 4)}\t${employees[0]?.name || "Employee Name"}\t0\t0\t0\t0\t0`} disabled={busy} /></label>
+        {text.trim() && <div className="import-preview"><div className="import-summary"><div><strong>{selectedRowCount}</strong><span>selected employee rows ready</span></div><div><strong>{selectedGroups.length}</strong><span>pay periods</span></div><div><strong>{parsed.errors.length}</strong><span>rows with errors</span></div></div>{selectedEmployee && selectedEmployee !== "__all__" && selectedRowCount === 0 && !parsed.errors.length && <div className="tax-import-errors">No payroll rows were found for this employee. Choose another employee or import everyone in the file.</div>}{parsed.errors.length > 0 && <div className="tax-import-errors">{parsed.errors.slice(0, 8).map((item) => <div key={item}>{item}</div>)}{parsed.errors.length > 8 && <div>And {parsed.errors.length - 8} more…</div>}</div>}</div>}
         {error && <div className="form-error modal-error">{error}</div>}
-        <div className="modal-actions"><span className="modal-note"><Icon name="info" />Use the template’s long format; existing employees in a period will be kept.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy || !parsed.rowCount || parsed.errors.length > 0}>{busy ? "Importing…" : "Import payroll"}</button></div>
+        <div className="modal-actions"><span className="modal-note"><Icon name="info" />Workbook employee columns and the long template format are supported. Existing entries stay in the period.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy || !selectedEmployee || !selectedRowCount || parsed.errors.length > 0}>{busy ? "Importing…" : "Import payroll"}</button></div>
       </form>
     </section>
   </div>;
 }
 
-function TaxPeriodModal({ financialYear, employees, period, onClose, onSave }) {
+function TaxPeriodModal({ financialYear, availableYears, employees, period, onClose, onSave }) {
+  const [selectedFinancialYear, setSelectedFinancialYear] = useState(financialYear);
   const initialMonth = period?.month || taxMonthKey(financialYear, Math.max(0, taxMonthIndex(financialYear, monthValue())));
   const [month, setMonth] = useState(initialMonth);
   const [payPeriod, setPayPeriod] = useState(period?.payPeriod || "");
@@ -1464,13 +1496,13 @@ function TaxPeriodModal({ financialYear, employees, period, onClose, onSave }) {
       payroll[employee.id] = row;
     }
     setBusy(true);
-    try { await onSave({ financialYear, month, payPeriod: cleanPayPeriod, employees: payroll }); }
+    try { await onSave({ financialYear: selectedFinancialYear, month, payPeriod: cleanPayPeriod, employees: payroll }); }
     catch (problem) { setError(errorMessage(problem)); }
     finally { setBusy(false); }
   }
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}><section className="modal-card tax-period-modal" role="dialog" aria-modal="true" aria-labelledby="tax-period-title">
-    <div className="modal-heading"><div><span className="eyebrow dark">FY {financialYear}</span><h2 id="tax-period-title">{period ? "Edit Pay Period" : "Add Pay Period"}</h2><p>Enter each employee’s Ordinary, PAYG Tax, Super, Reimb, and Net Pay.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
-    <form onSubmit={submit}><div className="tax-period-fields"><label>Month<select value={month} onChange={(event) => setMonth(event.target.value)}>{TAX_MONTHS.map((name, index) => <option key={name} value={taxMonthKey(financialYear, index)}>{name}</option>)}</select></label><label>Pay Period<input required maxLength={120} value={payPeriod} onChange={(event) => setPayPeriod(event.target.value)} placeholder="e.g. 01 Jul 2026 to 14 Jul 2026" /></label></div>
+    <div className="modal-heading"><div><span className="eyebrow dark">FY {selectedFinancialYear}</span><h2 id="tax-period-title">{period ? "Edit Pay Period" : "Add Pay Period"}</h2><p>Enter each employee’s Ordinary, PAYG Tax, Super, Reimb, and Net Pay.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
+    <form onSubmit={submit}><div className="tax-period-fields"><label>Financial Year<select value={selectedFinancialYear} onChange={(event) => { const nextYear = event.target.value; const monthIndex = Math.max(0, taxMonthIndex(selectedFinancialYear, month)); setSelectedFinancialYear(nextYear); setMonth(taxMonthKey(nextYear, monthIndex)); }} disabled={Boolean(period)}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label><label>Month<select value={month} onChange={(event) => setMonth(event.target.value)}>{TAX_MONTHS.map((name, index) => <option key={name} value={taxMonthKey(selectedFinancialYear, index)}>{name}</option>)}</select></label><label>Pay Period<input required maxLength={120} value={payPeriod} onChange={(event) => setPayPeriod(event.target.value)} placeholder="e.g. 14/07/2026" /></label></div>
       <div className="table-wrap tax-entry-form-wrap"><table className="tax-entry-form-table"><thead><tr><th>Employee</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{employees.map((employee) => <tr key={employee.id}><th>{employee.name}</th>{TAX_FIELDS.map((field) => <td key={field.key}><input type="number" step="0.01" aria-label={`${employee.name} ${field.label}`} value={amounts[employee.id]?.[field.key] ?? 0} onChange={(event) => setAmounts((previous) => ({ ...previous, [employee.id]: { ...previous[employee.id], [field.key]: event.target.value } }))} /></td>)}</tr>)}</tbody></table></div>
       {error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Amounts are saved to this financial year and pay period.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : period ? "Save Changes" : "Save Pay Period"}</button></div>
     </form>
@@ -1692,7 +1724,8 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
     try { await task(); } catch (problem) { setLockError(errorMessage(problem)); }
     finally { setLockBusy(false); }
   }
-  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), ...taxPeriods.map((item) => item.month?.slice(0, 4)).filter(Boolean), selectedYear])].sort((a, b) => b.localeCompare(a));
+  const taxFinancialYearStarts = isTaxSummary ? Array.from({ length: Number(currentFinancialYear().slice(0, 4)) + 4 - 2016 }, (_, index) => String(2016 + index)) : [];
+  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), ...taxPeriods.flatMap((item) => [item.month?.slice(0, 4), item.financialYear?.slice(0, 4)]).filter(Boolean), ...taxFinancialYearStarts, selectedYear])].sort((a, b) => b.localeCompare(a));
   const weekRange = periodMode === "week" ? isoWeekRange(weekValue) : null;
   const validCustom = Boolean(customStart && customEnd && customStart <= customEnd);
   const monthRange = { start: `${month}-01`, end: `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}` };
@@ -1723,17 +1756,17 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
   const periodKind = periodMode === "undated" ? "undated period" : periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
   const taxMonthKeys = summaryTaxMonths(periodMode, month, selectedYear, range);
   return <>
-    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">Cash Flow Reporting</div><h1>Summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>{isTaxSummary ? "Tax view" : "View period"}</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">{isTaxSummary ? "Financial year" : "Year"}</option><option value="week">Week</option>{indirect && <option value="undated">Undated entries</option>}<option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />{isTaxSummary ? "Financial year starting" : "Reporting year"}</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{!isTaxSummary && periodMode === "month" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isMonthLocked))}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{!isTaxSummary && periodMode === "undated" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isUndatedLocked, "undated"))}><Icon name={isUndatedLocked ? "unlock" : "lock"} />{isUndatedLocked ? "Unlock undated entries" : "Lock undated entries"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length < 12 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, true))}><Icon name="lock" />{lockBusy ? "Updating…" : "Lock all 12 months"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length > 0 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, false))}><Icon name="unlock" />{lockBusy ? "Updating…" : "Unlock locked months"}</button>}{!isTaxSummary && canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
+    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">Cash Flow Reporting</div><h1>Summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>{isTaxSummary ? "Tax view" : "View period"}</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">{isTaxSummary ? "Financial year" : "Year"}</option><option value="week">Week</option>{indirect && <option value="undated">Undated entries</option>}<option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />{isTaxSummary ? "Financial year starting" : "Reporting year"}</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-${isTaxSummary ? "07" : "01"}`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{!isTaxSummary && periodMode === "month" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isMonthLocked))}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{!isTaxSummary && periodMode === "undated" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isUndatedLocked, "undated"))}><Icon name={isUndatedLocked ? "unlock" : "lock"} />{isUndatedLocked ? "Unlock undated entries" : "Lock undated entries"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length < 12 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, true))}><Icon name="lock" />{lockBusy ? "Updating…" : "Lock all 12 months"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length > 0 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, false))}><Icon name="unlock" />{lockBusy ? "Updating…" : "Unlock locked months"}</button>}{!isTaxSummary && canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
     {!isTaxSummary && periodMode === "month" && isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}{!isTaxSummary && periodMode === "undated" && isUndatedLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />Undated entries are closed. Authorized editors cannot change them.</div>}
     {!isTaxSummary && periodMode === "year" && <section className={lockedYearMonths.length === 12 ? "year-lock-status fully-locked" : "year-lock-status"}><div><Icon name={lockedYearMonths.length === 12 ? "lock" : "info"} /><span><strong>{lockedYearMonths.length} of 12 months locked</strong><small>{lockedYearMonths.length === 12 ? `All entries dated in ${selectedYear} are locked.` : `Year-wide locking blocks edits to every month in ${selectedYear}.`}</small></span></div><div className="year-month-badges">{yearMonths.map((monthId) => <span className={lockedMonthIds.has(monthId) ? "locked" : ""} key={monthId}>{new Intl.DateTimeFormat("en-AU", { month: "short" }).format(new Date(Number(monthId.slice(0, 4)), Number(monthId.slice(5, 7)) - 1, 1))}</span>)}</div></section>}
     {lockError && <div className="error-bar">{lockError}</div>}
     <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("frequent"); }}>Frequent suppliers</button><button className={category === "indirect" ? "selected" : ""} onClick={() => setCategory("indirect")}>Indirect costs</button><button className={category === "occasional" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("occasional"); }}>Occasional suppliers</button><button className={category === "subcontractors" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("subcontractors"); }}>Subcontractors</button>{canViewTaxes && <button className={isTaxSummary ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("taxes"); }}>Taxes</button>}</div><span className="summary-period">{isTaxSummary ? `${taxMonthKeys.length} selected tax month${taxMonthKeys.length === 1 ? "" : "s"}` : `${periodLabel} · ${rows.length} ${rows.length === 1 ? "supplier" : "suppliers"} with entries`}</span></div>
     {!isTaxSummary && <div className="stats-grid summary-stats"><StatCard label={`${periodLabel} expenses`} amount={CURRENCY.format(totals.expense)} icon="arrowDown" tone="peach" /><StatCard label={`${periodLabel} payments`} amount={CURRENCY.format(totals.payment)} icon="arrowUp" tone="mint" /><StatCard label="Balance at period end" amount={formatAmount(totals.balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(periodEntries.length)} icon="chart" tone="sand" /></div>}
-    {isTaxSummary ? <TaxesSummaryPanel taxPeriods={taxPeriods} monthKeys={taxMonthKeys} periodMode={periodMode} range={range} /> : <section className="panel summary-panel"><div className="panel-heading"><div><h2>{titleCase(CATEGORY_LABELS[category])}</h2><p>{periodMode === "undated" ? "Only entries with no source date are shown. Their balance is calculated separately from dated periods." : "Only suppliers with transactions in this " + periodKind + " are shown. Balances include earlier activity through " + (end || "the selected period") + "."}</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>{category === "subcontractors" ? "SUBCONTRACTOR" : "SUPPLIER / COST ITEM"}</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />{periodMode === "undated" ? "Undated entries are calculated separately from dated months and years. All amounts are in AUD." : "Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD."}</div></section>}
+    {isTaxSummary ? <TaxesSummaryPanel taxPeriods={taxPeriods} monthKeys={taxMonthKeys} periodMode={periodMode} range={range} selectedFinancialYear={`${selectedYear}-${String(Number(selectedYear) + 1).slice(-2)}`} /> : <section className="panel summary-panel"><div className="panel-heading"><div><h2>{titleCase(CATEGORY_LABELS[category])}</h2><p>{periodMode === "undated" ? "Only entries with no source date are shown. Their balance is calculated separately from dated periods." : "Only suppliers with transactions in this " + periodKind + " are shown. Balances include earlier activity through " + (end || "the selected period") + "."}</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>{category === "subcontractors" ? "SUBCONTRACTOR" : "SUPPLIER / COST ITEM"}</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />{periodMode === "undated" ? "Undated entries are calculated separately from dated months and years. All amounts are in AUD." : "Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD."}</div></section>}
   </>;
 }
 
-function TaxesSummaryPanel({ taxPeriods, monthKeys, periodMode, range }) {
+function TaxesSummaryPanel({ taxPeriods, monthKeys, periodMode, range, selectedFinancialYear }) {
   const rows = monthKeys.map((monthKey) => {
     const financialYear = financialYearForMonth(monthKey);
     const records = taxPeriods.filter((period) => period.month === monthKey && period.financialYear === financialYear && taxPeriodMatchesRange(period, range, periodMode));
@@ -1743,7 +1776,11 @@ function TaxesSummaryPanel({ taxPeriods, monthKeys, periodMode, range }) {
     return { monthKey, financialYear, monthName, totals };
   });
   const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, rows.reduce((sum, row) => sum + row.totals[key], 0)]));
-  return <section className="panel tax-summary-panel summary-tax-panel"><div className="panel-heading"><div><h2>Taxes Summary</h2><p>Payroll totals for {range?.start && range?.end ? dateRangeLabel(range.start, range.end) : "the selected period"}. Pay periods with date ranges are matched to the selected dates.</p></div></div>{rows.length === 0 ? <div className="admin-empty">Choose a dated period to view payroll totals.</div> : <div className="table-wrap"><table className="tax-summary-table"><thead><tr><th>Financial Year</th><th>Month</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.monthKey}><th>FY {row.financialYear}</th><td>{row.monthName}</td>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(row.totals[field.key])}</td>)}</tr>)}<tr className="tax-total-row"><th colSpan="2">Selected Period Total</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(totals[field.key])}</td>)}</tr></tbody></table></div>}</section>;
+  const heading = periodMode === "year" ? `FY ${selectedFinancialYear} Summary` : "Payroll Summary";
+  const description = periodMode === "year"
+    ? "Payroll totals by month from July through June. Amounts are summed from the employee pay-period entries."
+    : `Payroll totals for ${range?.start && range?.end ? dateRangeLabel(range.start, range.end) : "the selected period"}.`;
+  return <section className="panel tax-summary-panel summary-tax-panel"><div className="panel-heading"><div><h2>{heading}</h2><p>{description}</p></div></div>{rows.length === 0 ? <div className="admin-empty">Choose a dated period to view payroll totals.</div> : <div className="table-wrap"><table className="tax-summary-table"><thead><tr><th>Month</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.monthKey}><th>{row.monthName}</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(row.totals[field.key])}</td>)}</tr>)}<tr className="tax-total-row"><th>{periodMode === "year" ? "FY Total" : "Selected Period Total"}</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(totals[field.key])}</td>)}</tr></tbody></table></div>}</section>;
 }
 
 function SettingsPage({ user, entries, canExport, colorMode, setColorMode, colorScheme, setColorScheme, onChangePassword }) {
