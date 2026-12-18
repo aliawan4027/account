@@ -8,8 +8,8 @@ The website uses small, top-level collections. Each record is a separate Firesto
 | Collection | Document ID | Purpose |
 | --- | --- | --- |
 | `users` | Firebase Authentication UID | App role and active status for one login. |
-| `suppliers` | Firestore generated ID | Custom supplier name and category. Standard supplier names are currently in the app code. |
-| `entries` | Firestore generated ID | One supplier or indirect cost expense/payment per document. Entries store category, supplier/cost item, date, reference, amounts, optional Cloudinary invoice metadata, and audit metadata. |
+| `suppliers` | Firestore generated ID | Custom supplier or subcontractor name and category. Standard supplier, subcontractor, and indirect cost names are in the app code. |
+| `entries` | Firestore generated ID | One supplier, subcontractor, or indirect cost expense/payment per document. Entries store category, supplier/cost item, date, reference, project code, subcontractor approver and timesheet period fields, amounts, optional Cloudinary invoice metadata, and audit metadata. |
 | `periods` | `YYYY-MM` | Monthly lock state, such as `2026-12`. |
 | `userChangeRequests` | Firestore generated ID | Account creation, access-change, and removal requests with approvals and status. |
 | `auditLogs` | Firestore generated ID | Append-only before/after event record for supported changes. |

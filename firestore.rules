@@ -41,12 +41,12 @@ service cloud.firestore {
     function validEntry(data) {
       return data.keys().hasOnly([
           'category', 'supplier', 'supplierId', 'date', 'periodKey', 'type', 'ref',
-          'projectCode', 'poNumber', 'description', 'debit', 'credit', 'createdBy',
+          'projectCode', 'poNumber', 'approvedBy', 'timesheetPeriodEnding', 'description', 'debit', 'credit', 'createdBy',
           'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt',
           'auditEventId', 'deleted', 'costGroup', 'invoicePublicId', 'invoiceVersion',
           'invoiceFormat', 'invoiceFileName'
         ])
-        && data.category in ['frequent', 'occasional', 'indirect']
+        && data.category in ['frequent', 'occasional', 'indirect', 'subcontractors']
         && data.supplier is string && data.supplier.size() > 0 && data.supplier.size() <= 100
         && data.get('costGroup', '') is string && data.get('costGroup', '').size() <= 80
         && data.date is string
@@ -62,6 +62,8 @@ service cloud.firestore {
         && data.ref is string && data.ref.size() <= 80
         && data.projectCode is string && data.projectCode.size() <= 40
         && data.poNumber is string && data.poNumber.size() <= 40
+        && data.get('approvedBy', '') is string && data.get('approvedBy', '').size() <= 100
+        && data.get('timesheetPeriodEnding', '') is string && data.get('timesheetPeriodEnding', '').size() <= 120
         && data.description is string && data.description.size() <= 200
         && data.get('invoicePublicId', '') is string && data.get('invoicePublicId', '').size() <= 300
         && data.get('invoiceVersion', 0) is number && data.get('invoiceVersion', 0) >= 0
@@ -169,7 +171,7 @@ service cloud.firestore {
           'category', 'name', 'isCustom', 'createdBy', 'createdByEmail', 'updatedBy',
           'updatedByEmail', 'auditEventId', 'createdAt', 'updatedAt'
         ])
-        && request.resource.data.category in ['frequent', 'occasional']
+        && request.resource.data.category in ['frequent', 'occasional', 'subcontractors']
         && request.resource.data.name is string && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 100
         && request.resource.data.isCustom == true

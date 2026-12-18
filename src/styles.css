@@ -35,6 +35,12 @@ button:disabled { opacity: .65; cursor: wait; }
 .nav-item:hover { color: #fff; background: #193a41; }
 .nav-item.active { color: #fff; background: #1c494c; box-shadow: inset 2px 0 #7bcec0; }
 .nav-item.active svg { color: #9be0d3; }
+.nav-group-toggle { margin-top: 4px; }
+.nav-group-toggle svg:last-child { width: 13px; height: 13px; margin-left: auto; transition: transform .18s; }
+.nav-group-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.nav-group-items { display: grid; gap: 2px; }
+.nav-group-items .nav-item { min-height: 38px; padding-left: 26px; font-size: 11px; }
+.nav-group-items .nav-item svg { width: 15px; height: 15px; }
 .sidebar-bottom { margin-top: auto; }
 .security-note { display: flex; align-items: center; gap: 10px; margin: 0 3px 15px; padding: 12px 11px; border: 1px solid rgba(186, 220, 216, .12); border-radius: 8px; background: rgba(255,255,255,.035); }
 .security-icon { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 7px; color: #97d9cc; background: rgba(114, 193, 177, .13); }
@@ -602,7 +608,9 @@ table { border-collapse: collapse; }
   .brand { flex: 0 0 auto; justify-content: flex-start; padding: 0 12px 0 0; border-right: 1px solid rgba(255,255,255,.13); }
   .brand-mark { width: 43px; height: 36px; }
   .nav-caption, .nav-caption-spaced { display: none; }
+  .nav-group-items { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
   .nav-item { flex: 0 0 auto; justify-content: flex-start; width: auto; min-height: 42px; height: 42px; margin: 0; padding: 0 11px; font-size: 12px; white-space: nowrap; }
+  .nav-group-items .nav-item { flex: 0 0 auto; width: auto; min-height: 42px; height: 42px; margin: 0; padding: 0 11px; font-size: 12px; }
   .nav-item svg { width: 17px; height: 17px; }
   .sidebar-bottom { display: flex; flex: 0 0 auto; align-items: center; margin: 0 0 0 auto; }
   .security-note, .account-copy { display: none; }
@@ -632,6 +640,7 @@ table { border-collapse: collapse; }
   .brand strong { font-size: 14px; }
   .brand span { font-size: 9px; }
   .nav-item { min-height: 40px; height: 40px; gap: 6px; padding: 0 9px; font-size: 11px; }
+  .nav-group-items .nav-item { min-height: 40px; height: 40px; padding: 0 9px; font-size: 11px; }
   .nav-item svg { width: 15px; height: 15px; }
   .avatar { width: 28px; height: 28px; font-size: 11px; }
   .logout-button { width: 30px; height: 30px; }
@@ -771,6 +780,7 @@ table { border-collapse: collapse; }
 .export-actions .field-hint { max-width: 570px; line-height: 1.5; }
 .export-actions .primary-button { min-height: 42px; }
 .indirect-ledger-table { min-width: 960px; }
+.subcontractor-ledger-table { min-width: 1320px; }
 .indirect-ledger-table .cost-item-cell { min-width: 160px; max-width: 240px; color: #40595a; font-weight: 600; white-space: normal; }
 .indirect-ledger-table .description-cell { min-width: 250px; white-space: normal; }
 .indirect-ledger-table .description-cell strong { color: #395b58; }
