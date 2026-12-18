@@ -13,7 +13,7 @@ import {
 import { auth, createAuthLogin } from "./firebase.js";
 import {
   collection, doc, getDoc, getDocs, onSnapshot, orderBy, query,
-  getDocsFromServer, limit, runTransaction, serverTimestamp, where, writeBatch,
+  getDocsFromServer, runTransaction, serverTimestamp, where, writeBatch,
 } from "firebase/firestore";
 import { db } from "./firestore.js";
 
@@ -37,6 +37,16 @@ const SUBCONTRACTORS = [
   "ADNAN BACHA", "SYDNEY STEEL PROJECTS", "AUSPRO RIGGING", "FABREKATE", "AXCON",
   "ESPSTEEL", "X-METAL", "SIKANDER", "BSHAR HASSEN", "YAYHA QAZI", "FARMAN ALI",
   "ALI AKBAR", "CHARLIE", "ZEESHAN",
+];
+const DEFAULT_TAX_EMPLOYEES = [
+  "Farhan Shahid", "Shafia Farhan", "Anique Mansab", "Faraz Ali Khan", "Saqib Hussain",
+  "Furqan Munir", "Ayaz Bukhari", "Charlie Tamanui", "Sikander Khan", "Mikayla Watson",
+  "Sington Cao", "Yasir Mehmood", "Keelan Tamanui", "Micheal Speelman", "Imran Hanslo", "Omer Yasin",
+].map((name) => ({ id: `default_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")}`, name }));
+const TAX_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];
+const TAX_FIELDS = [
+  { key: "ordinary", label: "Ordinary" }, { key: "paygTax", label: "PAYG Tax" },
+  { key: "super", label: "Super" }, { key: "reimb", label: "Reimb" }, { key: "netPay", label: "Net Pay" },
 ];
 const INDIRECT_COST_ITEMS = [
   { group: "Rent", item: "Nylard", frequency: "Monthly" },
@@ -96,6 +106,7 @@ EDIT_ROLES.add("business_development_manager");
 const ACCOUNT_ROLES = new Set(["admin", "ceo_director", "cfo"]);
 const PERIOD_ROLES = new Set(["ceo_director", "cfo"]);
 const AUDIT_ROLES = new Set(["ceo_director", "cfo"]);
+const TAX_ROLES = new Set(["ceo_director", "accountant", "cfo", "business_development_manager"]);
 const CATEGORY_LABELS = { frequent: "Frequent Suppliers", occasional: "Occasional Suppliers", indirect: "Indirect Cost", subcontractors: "Subcontractors" };
 const SETTINGS_ROLES = new Set(["ceo_director", "cfo", "accountant", "business_development_manager", "monitor_1", "monitor_2"]);
 const EXPORT_ROLES = new Set(["ceo_director", "cfo", "business_development_manager"]);
@@ -192,6 +203,8 @@ export default function App() {
   const [suppliers, setSuppliers] = useState([]);
   const [entries, setEntries] = useState([]);
   const [periods, setPeriods] = useState([]);
+  const [taxEmployees, setTaxEmployees] = useState([]);
+  const [taxPeriods, setTaxPeriods] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
   const [userChangeRequests, setUserChangeRequests] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
@@ -301,18 +314,30 @@ export default function App() {
       }, (error) => setDataError(`Account requests: ${errorMessage(error)}`)));
     }
     if (AUDIT_ROLES.has(role)) {
-      stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), limit(100)), (snapshot) => {
+      stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc")), (snapshot) => {
         setAuditLogs(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
       }, (error) => setDataError(`Audit log: ${errorMessage(error)}`)));
     }
     return () => stops.forEach((stop) => stop());
   }, [user, role]);
 
+  useEffect(() => {
+    if (!user || !TAX_ROLES.has(role) || view !== "taxes") return undefined;
+    const stopEmployees = onSnapshot(collection(db, "taxEmployees"), (snapshot) => {
+      setTaxEmployees(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+    }, (error) => setDataError(`Tax employee list: ${errorMessage(error)}`));
+    const stopPeriods = onSnapshot(collection(db, "taxPeriods"), (snapshot) => {
+      setTaxPeriods(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+    }, (error) => setDataError(`Tax payroll records: ${errorMessage(error)}`));
+    return () => { stopEmployees(); stopPeriods(); };
+  }, [user, role, view]);
+
   const canEdit = EDIT_ROLES.has(role);
   const canManageAccounts = ACCOUNT_ROLES.has(role);
   const canManagePeriods = PERIOD_ROLES.has(role);
   const canUseSettings = SETTINGS_ROLES.has(role);
   const canExport = EXPORT_ROLES.has(role);
+  const canViewTaxes = TAX_ROLES.has(role);
   const standardSuppliers = category === "frequent" ? FREQUENT : category === "occasional" ? OCCASIONAL : category === "indirect" ? INDIRECT_ACCOUNTS.map((item) => item.account) : category === "subcontractors" ? SUBCONTRACTORS : [];
   const allSuppliers = useMemo(() => [...new Set([
     ...standardSuppliers,
@@ -707,7 +732,7 @@ export default function App() {
           <button className={`nav-item ${view === "indirect" ? "active" : ""}`} onClick={() => openLedger("indirect")}><Icon name="chart" />Indirect Cost</button>
           <button className={`nav-item ${view === "timesheet" ? "active" : ""}`} onClick={() => setView("timesheet")}><Icon name="calendar" />Time Sheet</button>
           <button className={`nav-item ${view === "payroll" ? "active" : ""}`} onClick={() => setView("payroll")}><Icon name="wallet" />Pay Roll</button>
-          <button className={`nav-item ${view === "taxes" ? "active" : ""}`} onClick={() => setView("taxes")}><Icon name="wallet" />Taxes</button>
+          {canViewTaxes && <button className={`nav-item ${view === "taxes" ? "active" : ""}`} onClick={() => setView("taxes")}><Icon name="wallet" />Taxes</button>}
           <button className={`nav-item ${view === "offshore-cost" ? "active" : ""}`} onClick={() => setView("offshore-cost")}><Icon name="briefcase" />Off Shore</button>
           <button className={`nav-item ${view === "subcontractors" ? "active" : ""}`} onClick={() => openLedger("subcontractors")}><Icon name="users" />Subcontractors</button>
           <button className={`nav-item ${view === "outstanding-payables" ? "active" : ""}`} onClick={() => setView("outstanding-payables")}><Icon name="chart" />Outstanding Payables</button>
@@ -736,7 +761,8 @@ export default function App() {
           {view === "settings" && canUseSettings && <SettingsPage user={user} entries={entries} canExport={canExport} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
           {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} />}
           {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} />}
-          {WORK_IN_PROGRESS_PAGES[view] && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
+          {view === "taxes" && canViewTaxes && <TaxesPage user={user} canEdit={canEdit} employees={taxEmployees} taxPeriods={taxPeriods} onNotice={setNotice} />}
+          {WORK_IN_PROGRESS_PAGES[view] && view !== "taxes" && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
           {["frequent", "occasional", "indirect", "subcontractors"].includes(view) && (
             <LedgerPage
               category={category} month={month} setMonth={setMonth} suppliers={allSuppliers} user={user}
@@ -844,6 +870,9 @@ const AUDIT_FIELD_LABELS = {
   requestedByEmail: "Requested by",
   requiredApprovals: "Approvals required",
   approvals: "Approvals received",
+  financialYear: "Financial year",
+  payPeriod: "Pay period",
+  employees: "Employee payroll amounts",
 };
 const AUDIT_FIELDS = {
   entries: ["supplier", "costGroup", "date", "type", "ref", "projectCode", "poNumber", "approvedBy", "timesheetPeriodEnding", "description", "debit", "credit", "deleted"],
@@ -851,6 +880,8 @@ const AUDIT_FIELDS = {
   users: ["email", "role", "active"],
   periods: ["month", "locked", "lockedByEmail", "lockedAt", "unlockedByEmail", "unlockedAt"],
   userChangeRequests: ["targetEmail", "action", "targetRole", "status", "requestedByEmail", "requiredApprovals", "approvals"],
+  taxEmployees: ["name"],
+  taxPeriods: ["financialYear", "month", "payPeriod", "employees"],
 };
 const AUDIT_METADATA_FIELDS = new Set([
   "auditEventId", "createdBy", "createdByEmail", "createdAt", "updatedBy", "updatedByEmail", "updatedAt",
@@ -891,6 +922,8 @@ function auditActionLabel(item) {
     if (item.after?.status === "completed") return "Account setup completed";
     return "Account request updated";
   }
+  if (item.collection === "taxEmployees") return "Tax employee added";
+  if (item.collection === "taxPeriods") return item.action === "create" ? "Payroll period added" : "Payroll period updated";
   return "Record changed";
 }
 function auditRecordLabel(item) {
@@ -906,6 +939,8 @@ function auditRecordLabel(item) {
   if (item.collection === "suppliers") return data.name || "Supplier";
   if (item.collection === "periods") return auditValueLabel("month", data.month || item.documentId);
   if (item.collection === "userChangeRequests") return data.targetEmail || data.requestedByEmail || "Account request";
+  if (item.collection === "taxEmployees") return data.name || "Tax employee";
+  if (item.collection === "taxPeriods") return ["Taxes", `FY ${data.financialYear || ""}`, auditValueLabel("month", data.month || ""), data.payPeriod].filter(Boolean).join(" · ");
   return item.collection || "Record";
 }
 function auditStatusLabel(value) {
@@ -933,6 +968,11 @@ function auditValueLabel(field, value) {
     return new Intl.DateTimeFormat("en-AU", { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
   }
   if (field === "debit" || field === "credit") return CURRENCY.format(Number(value));
+  if (field === "employees" && typeof value === "object") {
+    const rows = Object.values(value || {});
+    const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, rows.reduce((sum, row) => sum + Number(row?.[key] || 0), 0)]));
+    return `${rows.length} employees · ${TAX_FIELDS.map(({ key, label }) => `${label}: ${CURRENCY.format(totals[key])}`).join(" · ")}`;
+  }
   if (field === "requiredApprovals") return `${value} authorized people`;
   if (field === "approvals" && Array.isArray(value)) {
     const people = value.map((approval) => `${approval.email || "Authorized person"}${approval.role ? ` (${ROLE_LABELS[approval.role] || approval.role})` : ""}`);
@@ -961,10 +1001,173 @@ function AuditDetails({ item }) {
   </details>;
 }
 
-function AuditLogPage({ auditLogs }) {
+function currentFinancialYear() {
+  const today = new Date();
+  const start = today.getMonth() >= 6 ? today.getFullYear() : today.getFullYear() - 1;
+  return `${start}-${String(start + 1).slice(-2)}`;
+}
+function taxMonthKey(financialYear, monthIndex) {
+  const startYear = Number(String(financialYear).slice(0, 4));
+  const date = new Date(startYear, 6 + monthIndex, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+function taxMonthIndex(financialYear, monthKey) {
+  return TAX_MONTHS.findIndex((_, index) => taxMonthKey(financialYear, index) === monthKey);
+}
+function taxPeriodId(financialYear, monthKey, payPeriod) {
+  const periodSlug = payPeriod.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90) || "period";
+  return `${financialYear}_${monthKey}_${periodSlug}`;
+}
+function taxEmployeeList(customEmployees) {
+  const names = new Set(DEFAULT_TAX_EMPLOYEES.map((employee) => employee.name.toLowerCase()));
+  return [...DEFAULT_TAX_EMPLOYEES, ...customEmployees
+    .filter((employee) => employee.name && !names.has(employee.name.trim().toLowerCase()))
+    .map((employee) => ({ id: employee.id, name: employee.name.trim() }))]
+    .sort((a, b) => {
+      const aDefault = a.id.startsWith("default_"); const bDefault = b.id.startsWith("default_");
+      if (aDefault && bDefault) return DEFAULT_TAX_EMPLOYEES.findIndex((item) => item.id === a.id) - DEFAULT_TAX_EMPLOYEES.findIndex((item) => item.id === b.id);
+      if (aDefault !== bDefault) return aDefault ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNotice }) {
+  const [financialYear, setFinancialYear] = useState(currentFinancialYear);
+  const [editingPeriod, setEditingPeriod] = useState(null);
+  const [showAddPeriod, setShowAddPeriod] = useState(false);
+  const [newEmployeeName, setNewEmployeeName] = useState("");
+  const [employeeBusy, setEmployeeBusy] = useState(false);
+  const [employeeError, setEmployeeError] = useState("");
+  const employees = useMemo(() => taxEmployeeList(storedEmployees), [storedEmployees]);
+  const availableYears = useMemo(() => {
+    const currentStart = Number(currentFinancialYear().slice(0, 4));
+    const values = Array.from({ length: 9 }, (_, index) => currentStart - 5 + index);
+    taxPeriods.forEach((item) => {
+      const start = Number(String(item.financialYear || "").slice(0, 4));
+      if (Number.isFinite(start) && start > 0 && !values.includes(start)) values.push(start);
+    });
+    return values.sort((a, b) => b - a).map((start) => `${start}-${String(start + 1).slice(-2)}`);
+  }, [taxPeriods]);
+  const yearPeriods = useMemo(() => taxPeriods.filter((item) => item.financialYear === financialYear)
+    .sort((a, b) => taxMonthIndex(financialYear, a.month) - taxMonthIndex(financialYear, b.month) || a.payPeriod.localeCompare(b.payPeriod)), [taxPeriods, financialYear]);
+  const monthlyTotals = useMemo(() => TAX_MONTHS.map((name, index) => {
+    const rows = yearPeriods.filter((item) => item.month === taxMonthKey(financialYear, index));
+    const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, rows.reduce((sum, item) => sum + Object.values(item.employees || {}).reduce((sub, value) => sub + Number(value?.[key] || 0), 0), 0)]));
+    return { name, index, totals };
+  }), [yearPeriods, financialYear]);
+  const yearTotals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, monthlyTotals.reduce((sum, monthData) => sum + monthData.totals[key], 0)]));
+
+  async function addEmployee(event) {
+    event.preventDefault();
+    setEmployeeError("");
+    const name = newEmployeeName.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    if (name.length > 100) { setEmployeeError("Employee names must be 100 characters or fewer."); return; }
+    if (employees.some((employee) => employee.name.toLowerCase() === name.toLowerCase())) { setEmployeeError("That employee is already listed."); return; }
+    setEmployeeBusy(true);
+    try {
+      const employeeRef = doc(collection(db, "taxEmployees"));
+      const auditRef = doc(collection(db, "auditLogs"));
+      const actorEmail = user.email || "";
+      const after = { name, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
+      const batch = writeBatch(db);
+      batch.set(employeeRef, after);
+      batch.set(auditRef, { collection: "taxEmployees", documentId: employeeRef.id, action: "create", actorUid: user.uid, actorEmail, before: null, after, occurredAt: serverTimestamp() });
+      await batch.commit();
+      setNewEmployeeName("");
+      onNotice(`${name} added to Taxes.`);
+    } catch (error) { setEmployeeError(errorMessage(error)); }
+    finally { setEmployeeBusy(false); }
+  }
+
+  async function saveTaxPeriod(values, priorPeriod) {
+    const periodId = priorPeriod?.id || taxPeriodId(values.financialYear, values.month, values.payPeriod);
+    const periodRef = doc(db, "taxPeriods", periodId);
+    const auditRef = doc(collection(db, "auditLogs"));
+    const actorEmail = user.email || "";
+    await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(periodRef);
+      if (!priorPeriod && snapshot.exists()) throw new Error("A pay period with this month and name already exists. Open it from the table to make changes.");
+      if (priorPeriod && !snapshot.exists()) throw new Error("This pay period no longer exists. Refresh the page and try again.");
+      const before = snapshot.exists() ? snapshot.data() : null;
+      const after = {
+        financialYear: values.financialYear, month: values.month, payPeriod: values.payPeriod,
+        employees: values.employees,
+        ...(before ? { createdBy: before.createdBy, createdByEmail: before.createdByEmail, createdAt: before.createdAt } : { createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp() }),
+        updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id,
+      };
+      transaction.set(periodRef, after);
+      transaction.set(auditRef, { collection: "taxPeriods", documentId: periodId, action: before ? "update" : "create", actorUid: user.uid, actorEmail, before, after, occurredAt: serverTimestamp() });
+    });
+    setEditingPeriod(null);
+    setShowAddPeriod(false);
+    onNotice(priorPeriod ? "Payroll period updated." : "Payroll period added.");
+  }
+
   return <>
-    <div className="page-heading"><div><div className="eyebrow dark">Audit Log</div><h1>Audit Log</h1><p>Recent changes, account actions, and period locks recorded by Firebase.</p></div></div>
-    <section className="panel account-panel"><div className="panel-heading"><div><h2>Latest Audit Events</h2><p>Changes are recorded in plain language. Audit documents cannot be edited or deleted in the app.</p></div><span className="panel-count">Showing latest {auditLogs.length}</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{auditLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || "System"}</td><td><span className="request-status completed">{auditActionLabel(item)}</span></td><td>{auditRecordLabel(item)}</td><td><AuditDetails item={item} /></td></tr>)}</tbody></table></div></section>
+    <div className="page-heading taxes-page-heading"><div><div className="eyebrow dark">Payroll And Tax</div><h1>Taxes</h1><p>Review payroll by financial year and pay period, with totals for each employee.</p></div><div className="tax-year-picker"><label>Financial year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label></div></div>
+    <section className="panel tax-summary-panel"><div className="panel-heading"><div><h2>FY {financialYear} Summary</h2><p>Totals by month from July through June.</p></div></div><div className="table-wrap"><table className="tax-summary-table"><thead><tr><th>Month</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{monthlyTotals.map((item) => <tr key={item.name}><th>{item.name}</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(item.totals[field.key])}</td>)}</tr>)}<tr className="tax-total-row"><th>FY Total</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(yearTotals[field.key])}</td>)}</tr></tbody></table></div></section>
+    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Each row totals all employees for the selected period.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} employees</span>{canEdit && <button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button>}</div></div>
+      {canEdit && <form className="tax-employee-form" onSubmit={addEmployee}><label>Add Employee<input maxLength={100} value={newEmployeeName} onChange={(event) => setNewEmployeeName(event.target.value)} placeholder="Employee name" /></label><button className="secondary-button" disabled={employeeBusy || !newEmployeeName.trim()}>{employeeBusy ? "Adding…" : "Add Employee"}</button>{employeeError && <span className="form-error">{employeeError}</span>}</form>}
+      <div className="table-wrap tax-table-wrap"><table className="tax-payroll-table"><thead><tr><th rowSpan="2">Sr. No.</th><th rowSpan="2">Month</th><th rowSpan="2">Pay Period</th><th className="tax-total-group" colSpan={TAX_FIELDS.length}>Pay Period Totals</th>{employees.map((employee) => <th key={employee.id} className="tax-employee-group" colSpan={TAX_FIELDS.length}>{employee.name}</th>)}</tr><tr>{["totals", ...employees.map((employee) => employee.id)].map((employeeId) => TAX_FIELDS.map((field) => <th key={`${employeeId}-${field.key}`}>{field.label}</th>))}</tr></thead><tbody>{yearPeriods.map((period, index) => {
+        const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, Object.values(period.employees || {}).reduce((sum, value) => sum + Number(value?.[key] || 0), 0)]));
+        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTHS[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{employees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
+      })}{yearPeriods.length > 0 && <tr className="tax-total-row"><td colSpan="3">FY Total</td>{TAX_FIELDS.map((field) => <td key={`year-total-${field.key}`} className="tax-total-cell">{CURRENCY.format(yearTotals[field.key])}</td>)}{employees.map((employee) => TAX_FIELDS.map((field) => {
+        const total = yearPeriods.reduce((sum, period) => sum + Number(period.employees?.[employee.id]?.[field.key] || 0), 0);
+        return <td key={`year-${employee.id}-${field.key}`}>{CURRENCY.format(total)}</td>;
+      }))}</tr>}</tbody></table>{yearPeriods.length === 0 && <div className="admin-empty">No pay periods have been entered for FY {financialYear}.</div>}</div>
+    </section>
+    {showAddPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} user={user} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
+    {editingPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} user={user} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
+  </>;
+}
+
+function TaxPeriodModal({ financialYear, employees, period, onClose, onSave }) {
+  const initialMonth = period?.month || taxMonthKey(financialYear, Math.max(0, taxMonthIndex(financialYear, monthValue())));
+  const [month, setMonth] = useState(initialMonth);
+  const [payPeriod, setPayPeriod] = useState(period?.payPeriod || "");
+  const [amounts, setAmounts] = useState(() => Object.fromEntries(employees.map((employee) => [employee.id,
+    Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, period?.employees?.[employee.id]?.[key] ?? 0]))])));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault(); setError("");
+    const cleanPayPeriod = payPeriod.trim().replace(/\s+/g, " ");
+    if (!cleanPayPeriod) { setError("Enter the pay period dates or label."); return; }
+    if (cleanPayPeriod.length > 120) { setError("The pay period label must be 120 characters or fewer."); return; }
+    const payroll = {};
+    for (const employee of employees) {
+      const row = {};
+      for (const { key } of TAX_FIELDS) {
+        const raw = amounts[employee.id]?.[key];
+        const value = raw === "" || raw == null ? 0 : Number(raw);
+        if (!Number.isFinite(value) || Math.abs(value) > 999999999) { setError(`Enter a valid amount for ${employee.name} · ${key}.`); return; }
+        row[key] = value;
+      }
+      row.name = employee.name;
+      payroll[employee.id] = row;
+    }
+    setBusy(true);
+    try { await onSave({ financialYear, month, payPeriod: cleanPayPeriod, employees: payroll }); }
+    catch (problem) { setError(errorMessage(problem)); }
+    finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}><section className="modal-card tax-period-modal" role="dialog" aria-modal="true" aria-labelledby="tax-period-title">
+    <div className="modal-heading"><div><span className="eyebrow dark">FY {financialYear}</span><h2 id="tax-period-title">{period ? "Edit Pay Period" : "Add Pay Period"}</h2><p>Enter each employee’s Ordinary, PAYG Tax, Super, Reimb, and Net Pay.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
+    <form onSubmit={submit}><div className="tax-period-fields"><label>Month<select value={month} onChange={(event) => setMonth(event.target.value)}>{TAX_MONTHS.map((name, index) => <option key={name} value={taxMonthKey(financialYear, index)}>{name}</option>)}</select></label><label>Pay Period<input required maxLength={120} value={payPeriod} onChange={(event) => setPayPeriod(event.target.value)} placeholder="e.g. 01 Jul 2026 to 14 Jul 2026" /></label></div>
+      <div className="table-wrap tax-entry-form-wrap"><table className="tax-entry-form-table"><thead><tr><th>Employee</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{employees.map((employee) => <tr key={employee.id}><th>{employee.name}</th>{TAX_FIELDS.map((field) => <td key={field.key}><input type="number" step="0.01" aria-label={`${employee.name} ${field.label}`} value={amounts[employee.id]?.[field.key] ?? 0} onChange={(event) => setAmounts((previous) => ({ ...previous, [employee.id]: { ...previous[employee.id], [field.key]: event.target.value } }))} /></td>)}</tr>)}</tbody></table></div>
+      {error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Amounts are saved to this financial year and pay period.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : period ? "Save Changes" : "Save Pay Period"}</button></div>
+    </form>
+  </section></div>;
+}
+
+function AuditLogPage({ auditLogs }) {
+  const [selectedUser, setSelectedUser] = useState("");
+  const users = [...new Set(auditLogs.map((item) => item.actorEmail || "System"))].sort((a, b) => a.localeCompare(b));
+  const filteredLogs = selectedUser ? auditLogs.filter((item) => (item.actorEmail || "System") === selectedUser) : auditLogs;
+  return <>
+    <div className="page-heading"><div><div className="eyebrow dark">Audit Log</div><h1>Audit Log</h1><p>Full recorded history of account activity and financial changes.</p></div></div>
+    <section className="panel account-panel"><div className="panel-heading audit-panel-heading"><div><h2>Activity History</h2><p>Changes are recorded in plain language. Audit documents cannot be edited or deleted in the app.</p></div><label className="audit-user-filter">Filter by user<select value={selectedUser} onChange={(event) => setSelectedUser(event.target.value)}><option value="">All users</option>{users.map((email) => <option key={email} value={email}>{email}</option>)}</select></label><span className="panel-count">{filteredLogs.length} of {auditLogs.length} events</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{filteredLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || "System"}</td><td><span className="request-status completed">{auditActionLabel(item)}</span></td><td>{auditRecordLabel(item)}</td><td><AuditDetails item={item} /></td></tr>)}</tbody></table>{filteredLogs.length === 0 && <div className="admin-empty">No activity matches this user filter.</div>}</div></section>
   </>;
 }
 

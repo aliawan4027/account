@@ -8,6 +8,7 @@ service cloud.firestore {
     function role() { return myProfile().role; }
     function canReadFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'monitor_1', 'monitor_2', 'business_development_manager']; }
     function canEditFinance() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'business_development_manager']; }
+    function canReadTax() { return activeProfile() && role() in ['ceo_director', 'accountant', 'cfo', 'business_development_manager']; }
     function canManageAccounts() { return activeProfile() && role() in ['admin', 'ceo_director', 'cfo']; }
     function canManagePeriods() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
     function canReadAudit() { return activeProfile() && role() in ['ceo_director', 'cfo']; }
@@ -79,6 +80,36 @@ service cloud.firestore {
             && data.get('invoiceFileName', '') != ''))
         && data.createdBy is string && data.updatedBy == request.auth.uid
         && data.updatedByEmail == request.auth.token.email
+        && data.auditEventId is string;
+    }
+    function validTaxEmployee(data) {
+      return data.keys().hasOnly([
+          'name', 'createdBy', 'createdByEmail', 'createdAt', 'updatedBy',
+          'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.createdBy == request.auth.uid
+        && data.createdByEmail == request.auth.token.email
+        && data.createdAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.updatedByEmail == request.auth.token.email
+        && data.updatedAt is timestamp
+        && data.auditEventId is string;
+    }
+    function validTaxPeriod(data) {
+      return data.keys().hasOnly([
+          'financialYear', 'month', 'payPeriod', 'employees', 'createdBy',
+          'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && data.financialYear is string && data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.month is string && data.month.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && data.payPeriod is string && data.payPeriod.size() > 0 && data.payPeriod.size() <= 120
+        && data.employees is map && data.employees.size() <= 100
+        && data.createdBy is string && data.createdByEmail is string
+        && data.createdAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.updatedByEmail == request.auth.token.email
+        && data.updatedAt is timestamp
         && data.auditEventId is string;
     }
     function validApproval(oldData, newData) {
@@ -204,6 +235,25 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /taxEmployees/{employeeId} {
+      allow read: if canReadTax();
+      allow create: if canEditFinance() && validTaxEmployee(request.resource.data)
+        && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'create', null, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /taxPeriods/{periodId} {
+      allow read: if canReadTax();
+      allow create: if canEditFinance() && validTaxPeriod(request.resource.data)
+        && auditMatches(request.resource.data.auditEventId, 'taxPeriods', periodId, 'create', null, request.resource.data);
+      allow update: if canEditFinance() && validTaxPeriod(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdByEmail == resource.data.createdByEmail
+        && request.resource.data.createdAt == resource.data.createdAt
+        && auditMatches(request.resource.data.auditEventId, 'taxPeriods', periodId, 'update', resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
     match /auditLogs/{auditId} {
       allow read: if canReadAudit();
       allow create: if signedIn() && appendOnlyAudit() && (
@@ -223,6 +273,16 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId)).data.auditEventId == auditId
           && getAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId)).data == request.resource.data.after
           && request.resource.data.action in ['lock', 'unlock'] && canManagePeriods())
+        || (request.resource.data.collection == 'taxEmployees'
+          && existsAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action == 'create' && canEditFinance())
+        || (request.resource.data.collection == 'taxPeriods'
+          && existsAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['create', 'update'] && canEditFinance())
         || (request.resource.data.collection == 'users'
           && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.documentId))
           && getAfter(/databases/$(database)/documents/users/$(request.resource.data.documentId)).data.auditEventId == auditId
