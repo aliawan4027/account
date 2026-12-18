@@ -13,7 +13,7 @@ import {
 import { auth, createAuthLogin } from "./firebase.js";
 import {
   collection, doc, getDoc, getDocs, onSnapshot, orderBy, query,
-  getDocsFromServer, runTransaction, serverTimestamp, where, writeBatch,
+  getDocsFromServer, limit, runTransaction, serverTimestamp, startAfter, where, writeBatch,
 } from "firebase/firestore";
 import { db } from "./firestore.js";
 
@@ -203,11 +203,15 @@ export default function App() {
   const [suppliers, setSuppliers] = useState([]);
   const [entries, setEntries] = useState([]);
   const [periods, setPeriods] = useState([]);
+  const [supplierArchives, setSupplierArchives] = useState([]);
   const [taxEmployees, setTaxEmployees] = useState([]);
   const [taxPeriods, setTaxPeriods] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
   const [userChangeRequests, setUserChangeRequests] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [auditCursor, setAuditCursor] = useState(null);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState("");
   const [dataError, setDataError] = useState("");
   const [notice, setNotice] = useState("");
@@ -302,6 +306,9 @@ export default function App() {
       stops.push(onSnapshot(collection(db, "periods"), (snapshot) => {
         setPeriods(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
       }, (error) => setDataError(`Month locks: ${errorMessage(error)}`)));
+      stops.push(onSnapshot(collection(db, "supplierArchives"), (snapshot) => {
+        setSupplierArchives(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+      }, (error) => setDataError(`Archived directory items: ${errorMessage(error)}`)));
     }
     if (ACCOUNT_ROLES.has(role)) {
       stops.push(onSnapshot(collection(db, "users"), (snapshot) => {
@@ -313,24 +320,51 @@ export default function App() {
           .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
       }, (error) => setDataError(`Account requests: ${errorMessage(error)}`)));
     }
-    if (AUDIT_ROLES.has(role)) {
-      stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc")), (snapshot) => {
-        setAuditLogs(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+    if (AUDIT_ROLES.has(role) && view === "audit") {
+      setAuditLogs([]); setAuditCursor(null); setAuditHasMore(false);
+      stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), limit(80)), (snapshot) => {
+        const newest = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+        setAuditLogs((current) => {
+          const merged = new Map(newest.map((item) => [item.id, item]));
+          current.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
+          return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
+        });
+        setAuditCursor((current) => current || snapshot.docs.at(-1) || null);
+        setAuditHasMore(snapshot.size === 80);
       }, (error) => setDataError(`Audit log: ${errorMessage(error)}`)));
     }
     return () => stops.forEach((stop) => stop());
-  }, [user, role]);
+  }, [user, role, view]);
 
   useEffect(() => {
-    if (!user || !TAX_ROLES.has(role) || view !== "taxes") return undefined;
-    const stopEmployees = onSnapshot(collection(db, "taxEmployees"), (snapshot) => {
+    if (!user || !TAX_ROLES.has(role) || !["taxes", "summary"].includes(view)) return undefined;
+    const stops = [];
+    if (view === "taxes") stops.push(onSnapshot(collection(db, "taxEmployees"), (snapshot) => {
       setTaxEmployees(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-    }, (error) => setDataError(`Tax employee list: ${errorMessage(error)}`));
+    }, (error) => setDataError(`Tax employee list: ${errorMessage(error)}`)));
     const stopPeriods = onSnapshot(collection(db, "taxPeriods"), (snapshot) => {
       setTaxPeriods(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
     }, (error) => setDataError(`Tax payroll records: ${errorMessage(error)}`));
-    return () => { stopEmployees(); stopPeriods(); };
+    stops.push(stopPeriods);
+    return () => stops.forEach((stop) => stop());
   }, [user, role, view]);
+
+  async function loadOlderAudit() {
+    if (!auditCursor || !auditHasMore || auditLoading) return;
+    setAuditLoading(true);
+    try {
+      const snapshot = await getDocs(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), startAfter(auditCursor), limit(80)));
+      const older = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      setAuditLogs((current) => {
+        const merged = new Map(current.map((item) => [item.id, item]));
+        older.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
+        return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
+      });
+      if (snapshot.docs.length) setAuditCursor(snapshot.docs.at(-1));
+      setAuditHasMore(snapshot.size === 80);
+    } catch (error) { setDataError(`Could not load older audit history: ${errorMessage(error)}`); }
+    finally { setAuditLoading(false); }
+  }
 
   const canEdit = EDIT_ROLES.has(role);
   const canManageAccounts = ACCOUNT_ROLES.has(role);
@@ -340,10 +374,12 @@ export default function App() {
   const canViewTaxes = TAX_ROLES.has(role);
   const standardSuppliers = category === "frequent" ? FREQUENT : category === "occasional" ? OCCASIONAL : category === "indirect" ? INDIRECT_ACCOUNTS.map((item) => item.account) : category === "subcontractors" ? SUBCONTRACTORS : [];
   const allSuppliers = useMemo(() => [...new Set([
-    ...standardSuppliers,
-    ...suppliers.filter((supplier) => supplier.category === category).map((supplier) => supplier.name).filter(Boolean),
-  ])].sort((a, b) => a.localeCompare(b)), [standardSuppliers, suppliers, category]);
+    ...standardSuppliers.filter((name) => !supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === name.toLowerCase())),
+    ...suppliers.filter((supplier) => supplier.category === category && !supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === supplier.name.toLowerCase())).map((supplier) => supplier.name).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b)), [standardSuppliers, suppliers, supplierArchives, category]);
   const categoryEntries = useMemo(() => entries.filter((entry) => entry.category === category), [entries, category]);
+  const historySuppliers = useMemo(() => [...new Set([...allSuppliers, ...categoryEntries.map((entry) => entry.supplier).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [allSuppliers, categoryEntries]);
+  const supplierDirectory = useMemo(() => allSuppliers.map((name) => ({ name, custom: suppliers.some((item) => item.category === category && item.name === name) })), [allSuppliers, suppliers, category]);
   useEffect(() => {
     localStorage.setItem("pwcf-color-mode", colorMode);
     localStorage.setItem("pwcf-color-scheme", colorScheme);
@@ -364,6 +400,7 @@ export default function App() {
     const clean = name.trim().replace(/\s+/g, " ");
     if (!clean) return;
     if (allSuppliers.some((item) => item.toLowerCase() === clean.toLowerCase())) throw new Error("That supplier is already in this list.");
+    if (supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === clean.toLowerCase())) throw new Error("That item was removed from this directory and cannot be added again.");
     const supplierRef = doc(collection(db, "suppliers"));
     const auditRef = doc(collection(db, "auditLogs"));
     const actorEmail = user.email || "";
@@ -375,7 +412,24 @@ export default function App() {
     setSelectedSupplier(clean);
     setNotice(`${clean} added to ${CATEGORY_LABELS[category].toLowerCase()}.`);
   }
+  async function archiveSupplier(name) {
+    if (!window.confirm(`Remove ${name} from the ${CATEGORY_LABELS[category]} directory? Past transactions will stay in the ledger and audit history.`)) return;
+    const archiveRef = doc(db, "supplierArchives", supplierArchiveId(category, name));
+    const auditRef = doc(collection(db, "auditLogs"));
+    const actorEmail = user.email || "";
+    const after = { category, name, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
+    const batch = writeBatch(db);
+    batch.set(archiveRef, after);
+    batch.set(auditRef, { collection: "supplierArchives", documentId: archiveRef.id, action: "archive", actorUid: user.uid, actorEmail, before: null, after, occurredAt: serverTimestamp() });
+    await batch.commit();
+    if (selectedSupplier === name) setSelectedSupplier("");
+    setNotice(`${name} removed from the directory. Past transactions remain available.`);
+  }
   async function saveEntry(values) {
+    const archivedChoice = supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === values.supplier.toLowerCase());
+    if (archivedChoice && (!editingEntry?.id || editingEntry.supplier.toLowerCase() !== values.supplier.toLowerCase())) {
+      throw new Error("This directory item was removed and is unavailable for new entries.");
+    }
     const debit = Number(values.debit || 0);
     const credit = Number(values.credit || 0);
     if ((debit > 0) === (credit > 0) || debit < 0 || credit < 0 || debit > 999999999 || credit > 999999999) {
@@ -417,6 +471,9 @@ export default function App() {
     setEditingEntry(null);
   }
   async function importEntries(rows, supplier) {
+    if (supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === supplier.toLowerCase())) {
+      throw new Error("This directory item was removed and is unavailable for new imports.");
+    }
     const staged = rows.map(({ sourceBalance, ...row }) => ({ ...row, category, supplier,
       approvedBy: row.approvedBy || "", timesheetPeriodEnding: row.timesheetPeriodEnding || "",
       poNumber: row.poNumber || "", description: row.description || "",
@@ -757,15 +814,15 @@ export default function App() {
           {notice && <div className="notice-bar"><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}
           {dataError && <div className="error-bar">{dataError}</div>}
           {view === "overview" && <Overview entries={entries} openLedger={openLedger} month={month} setMonth={setMonth} />}
-          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} periods={periods} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} onToggleYearLock={toggleYearLock} />}
+          {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} periods={periods} taxPeriods={taxPeriods} canViewTaxes={canViewTaxes} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} onToggleYearLock={toggleYearLock} />}
           {view === "settings" && canUseSettings && <SettingsPage user={user} entries={entries} canExport={canExport} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
           {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} />}
-          {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} />}
+          {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} users={managedUsers} hasMore={auditHasMore} loading={auditLoading} onLoadOlder={loadOlderAudit} />}
           {view === "taxes" && canViewTaxes && <TaxesPage user={user} canEdit={canEdit} employees={taxEmployees} taxPeriods={taxPeriods} onNotice={setNotice} />}
           {WORK_IN_PROGRESS_PAGES[view] && view !== "taxes" && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
           {["frequent", "occasional", "indirect", "subcontractors"].includes(view) && (
             <LedgerPage
-              category={category} month={month} setMonth={setMonth} suppliers={allSuppliers} user={user}
+              category={category} month={month} setMonth={setMonth} suppliers={historySuppliers} archivedSuppliers={supplierArchives} user={user}
               entries={entries} currentEntries={supplierEntries} selectedSupplier={selectedSupplier}
               periods={periods} setSelectedSupplier={setSelectedSupplier} canEdit={canEdit} onAdd={(date) => setEditingEntry(date ? { date } : {})}
               onEdit={(entry) => setEditingEntry(entry)} onAddSupplier={() => setShowSupplierForm(true)}
@@ -775,8 +832,8 @@ export default function App() {
         </div>
       </main>
 
-      {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={allSuppliers} selectedSupplier={selectedSupplier} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} user={user} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
-      {showSupplierForm && <SupplierModal category={category} onClose={() => setShowSupplierForm(false)} onSave={addSupplier} />}
+      {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={editingEntry.id && !allSuppliers.includes(editingEntry.supplier) ? [...allSuppliers, editingEntry.supplier] : allSuppliers} selectedSupplier={allSuppliers.includes(selectedSupplier) ? selectedSupplier : ""} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} user={user} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
+      {showSupplierForm && <SupplierModal category={category} suppliers={supplierDirectory} onClose={() => setShowSupplierForm(false)} onSave={addSupplier} onArchive={archiveSupplier} />}
       {showImportForm && <ImportModal category={category} suppliers={allSuppliers} defaultSupplier={selectedSupplier} onClose={() => setShowImportForm(false)} onImport={importEntries} />}
     </div>
   );
@@ -880,8 +937,9 @@ const AUDIT_FIELDS = {
   users: ["email", "role", "active"],
   periods: ["month", "locked", "lockedByEmail", "lockedAt", "unlockedByEmail", "unlockedAt"],
   userChangeRequests: ["targetEmail", "action", "targetRole", "status", "requestedByEmail", "requiredApprovals", "approvals"],
-  taxEmployees: ["name"],
+  taxEmployees: ["name", "active"],
   taxPeriods: ["financialYear", "month", "payPeriod", "employees"],
+  supplierArchives: ["name", "category"],
 };
 const AUDIT_METADATA_FIELDS = new Set([
   "auditEventId", "createdBy", "createdByEmail", "createdAt", "updatedBy", "updatedByEmail", "updatedAt",
@@ -911,6 +969,7 @@ function auditValuesEqual(left, right) {
 function auditActionLabel(item) {
   if (item.collection === "entries") return ({ create: "Entry added", update: "Entry updated", delete: "Entry removed" })[item.action] || "Entry changed";
   if (item.collection === "suppliers") return "Supplier added";
+  if (item.collection === "supplierArchives") return "Directory item removed";
   if (item.collection === "periods") return item.action === "unlock" ? "Month unlocked" : "Month locked";
   if (item.collection === "users") return ({ create: "Account created", "role-change": "Access role changed", "revoke-access": "App access revoked", "password-change": "Password changed" })[item.action] || "Account changed";
   if (item.collection === "userChangeRequests") {
@@ -922,7 +981,7 @@ function auditActionLabel(item) {
     if (item.after?.status === "completed") return "Account setup completed";
     return "Account request updated";
   }
-  if (item.collection === "taxEmployees") return "Tax employee added";
+  if (item.collection === "taxEmployees") return item.action === "archive" ? "Tax employee removed" : "Tax employee added";
   if (item.collection === "taxPeriods") return item.action === "create" ? "Payroll period added" : "Payroll period updated";
   return "Record changed";
 }
@@ -937,6 +996,7 @@ function auditRecordLabel(item) {
   }
   if (item.collection === "users") return data.email || item.actorEmail || "User account";
   if (item.collection === "suppliers") return data.name || "Supplier";
+  if (item.collection === "supplierArchives") return data.name || "Directory item";
   if (item.collection === "periods") return auditValueLabel("month", data.month || item.documentId);
   if (item.collection === "userChangeRequests") return data.targetEmail || data.requestedByEmail || "Account request";
   if (item.collection === "taxEmployees") return data.name || "Tax employee";
@@ -952,10 +1012,10 @@ function auditStatusLabel(value) {
     rejected: "Not Approved",
   })[value] || value;
 }
-function auditValueLabel(field, value) {
+function auditValueLabel(field, value, collectionName = "") {
   if (value == null || value === "") return "Not set";
   if (field === "role" || field === "targetRole") return ROLE_LABELS[value] || value;
-  if (field === "active") return value ? "Active" : "App access revoked";
+  if (field === "active") return collectionName === "taxEmployees" ? (value ? "Active on payroll" : "Removed from future payroll") : value ? "Active" : "App access revoked";
   if (field === "locked") return value ? "Locked" : "Open for changes";
   if (field === "deleted") return value ? "Removed from ledger" : "In ledger";
   if (field === "status") return auditStatusLabel(value);
@@ -991,12 +1051,12 @@ function auditChangedFields(item) {
   const fields = AUDIT_FIELDS[item.collection] || [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((key) => !AUDIT_METADATA_FIELDS.has(key));
   return fields.filter((field) => Object.hasOwn(before, field) || Object.hasOwn(after, field))
     .filter((field) => !auditValuesEqual(before[field], after[field]))
-    .map((field) => ({ field, label: AUDIT_FIELD_LABELS[field] || field, before: before[field], after: after[field] }));
+    .map((field) => ({ field, label: item.collection === "taxEmployees" && field === "active" ? "Payroll status" : AUDIT_FIELD_LABELS[field] || field, before: before[field], after: after[field], collection: item.collection }));
 }
 function AuditDetails({ item }) {
   const changes = auditChangedFields(item);
   return <details className="audit-details"><summary>View before and after</summary>
-    {changes.length ? <div className="audit-diff-wrap"><table className="audit-diff-table"><thead><tr><th>Information</th><th>Before</th><th>After</th></tr></thead><tbody>{changes.map((change) => <tr key={change.field}><th scope="row">{change.label}</th><td>{item.before == null ? "No previous record" : auditValueLabel(change.field, change.before)}</td><td>{item.after == null ? "No record" : auditValueLabel(change.field, change.after)}</td></tr>)}</tbody></table></div>
+    {changes.length ? <div className="audit-diff-wrap"><table className="audit-diff-table"><thead><tr><th>Information</th><th>Before</th><th>After</th></tr></thead><tbody>{changes.map((change) => <tr key={change.field}><th scope="row">{change.label}</th><td>{item.before == null ? "No previous record" : auditValueLabel(change.field, change.before, item.collection)}</td><td>{item.after == null ? "No record" : auditValueLabel(change.field, change.after, item.collection)}</td></tr>)}</tbody></table></div>
       : <p className="audit-no-details">No readable before-and-after details were saved for this event.</p>}
   </details>;
 }
@@ -1014,14 +1074,77 @@ function taxMonthKey(financialYear, monthIndex) {
 function taxMonthIndex(financialYear, monthKey) {
   return TAX_MONTHS.findIndex((_, index) => taxMonthKey(financialYear, index) === monthKey);
 }
+function financialYearForMonth(monthKey) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const start = month >= 7 ? year : year - 1;
+  return `${start}-${String(start + 1).slice(-2)}`;
+}
+function summaryTaxMonths(periodMode, month, selectedYear, range) {
+  if (periodMode === "year") return TAX_MONTHS.map((_, index) => taxMonthKey(`${selectedYear}-${String(Number(selectedYear) + 1).slice(-2)}`, index));
+  if (periodMode === "month") return [month];
+  if (!range?.start || !range?.end || range.start > range.end) return [];
+  const keys = [];
+  const start = new Date(Number(range.start.slice(0, 4)), Number(range.start.slice(5, 7)) - 1, 1);
+  const end = new Date(Number(range.end.slice(0, 4)), Number(range.end.slice(5, 7)) - 1, 1);
+  for (const cursor = start; cursor <= end && keys.length < 36; cursor.setMonth(cursor.getMonth() + 1)) {
+    keys.push(`${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`);
+  }
+  return keys;
+}
+function parseTaxPeriodDateToken(token) {
+  const value = token.trim();
+  let year; let month; let day;
+  let match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  if (match) [, year, month, day] = match;
+  if (!match) {
+    match = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$/.exec(value);
+    if (match) { day = match[1]; month = match[2]; year = match[3]; }
+  }
+  if (!match) {
+    match = /^(\d{1,2})[\s-]([A-Za-z]{3,9})[\s,-]+(\d{2,4})$/.exec(value);
+    if (match) { day = match[1]; month = match[2]; year = match[3]; }
+  }
+  if (!match) {
+    match = /^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})$/.exec(value);
+    if (match) { month = match[1]; day = match[2]; year = match[3]; }
+  }
+  if (!match) return "";
+  if (typeof month === "string" && /[A-Za-z]/.test(month)) {
+    month = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }[month.slice(0, 3).toLowerCase()];
+  }
+  year = Number(year); month = Number(month); day = Number(day);
+  if (year < 100) year += 2000;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return "";
+  return String(year) + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+}
+function taxPeriodBounds(periodLabel) {
+  const tokenPattern = /\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b|\b\d{1,2}[\s-](?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s,-]+\d{2,4}\b|\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{2,4}\b/gi;
+  return [...String(periodLabel || "").matchAll(tokenPattern)].map((match) => parseTaxPeriodDateToken(match[0])).filter(Boolean).sort();
+}
+function taxPeriodMatchesRange(period, range, periodMode) {
+  if (!range?.start || !range?.end) return false;
+  if (periodMode === "month" || periodMode === "year") return period.month >= range.start.slice(0, 7) && period.month <= range.end.slice(0, 7);
+  const bounds = taxPeriodBounds(period.payPeriod);
+  if (bounds.length) return bounds.at(-1) >= range.start && bounds[0] <= range.end;
+  const [year, month] = period.month.split("-").map(Number);
+  const monthStart = String(year) + "-" + String(month).padStart(2, "0") + "-01";
+  const monthEnd = String(year) + "-" + String(month).padStart(2, "0") + "-" + String(new Date(year, month, 0).getDate()).padStart(2, "0");
+  return range.start <= monthStart && range.end >= monthEnd;
+}
 function taxPeriodId(financialYear, monthKey, payPeriod) {
   const periodSlug = payPeriod.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90) || "period";
   return `${financialYear}_${monthKey}_${periodSlug}`;
 }
+function supplierArchiveId(category, name) {
+  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 100) || "item";
+  return `${category}_${slug}`;
+}
 function taxEmployeeList(customEmployees) {
+  const defaultsById = new Map(customEmployees.map((employee) => [employee.id, employee]));
   const names = new Set(DEFAULT_TAX_EMPLOYEES.map((employee) => employee.name.toLowerCase()));
-  return [...DEFAULT_TAX_EMPLOYEES, ...customEmployees
-    .filter((employee) => employee.name && !names.has(employee.name.trim().toLowerCase()))
+  return [...DEFAULT_TAX_EMPLOYEES.filter((employee) => defaultsById.get(employee.id)?.active !== false), ...customEmployees
+    .filter((employee) => employee.active !== false && employee.name && !names.has(employee.name.trim().toLowerCase()))
     .map((employee) => ({ id: employee.id, name: employee.name.trim() }))]
     .sort((a, b) => {
       const aDefault = a.id.startsWith("default_"); const bDefault = b.id.startsWith("default_");
@@ -1031,11 +1154,115 @@ function taxEmployeeList(customEmployees) {
     });
 }
 
+function parseTaxImportText(text, defaultFinancialYear, employees) {
+  const result = { groups: [], errors: [], rowCount: 0 };
+  if (!text.trim()) return result;
+  const delimiter = text.includes("\t") ? "\t" : text.includes("|") ? "|" : ",";
+  const rows = parseDelimitedText(text, delimiter).filter((row) => row.some((cell) => cell.trim()));
+  if (rows.length < 2) { result.errors.push("Add a header row and at least one payroll row."); return result; }
+  const keyFor = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const headers = rows[0].map(keyFor);
+  const index = (...names) => headers.findIndex((header) => names.includes(header));
+  const columns = {
+    financialYear: index("financialyear", "fy"), month: index("month"), payPeriod: index("payperiod", "period"),
+    employee: index("employee", "employeename", "name"),
+    ordinary: index("ordinary"), paygTax: index("paygtax", "payg"), super: index("super"), reimb: index("reimb", "reimbursement"), netPay: index("netpay"),
+  };
+  if (columns.employee < 0 && rows.length >= 3 && columns.month >= 0 && columns.payPeriod >= 0) {
+    const fieldKeys = new Set(TAX_FIELDS.map((field) => field.key));
+    const wideGroups = [];
+    let currentEmployee = "";
+    const secondHeader = rows[1].map(keyFor);
+    const financialYearColumn = index("financialyear", "fy");
+    for (let column = columns.payPeriod + 1; column < Math.max(rows[0].length, rows[1].length); column += 1) {
+      const groupLabel = rows[0][column]?.trim() || "";
+      if (groupLabel && !["payperiodtotals", "totals", "srno", "month", "payperiod"].includes(keyFor(groupLabel))) currentEmployee = groupLabel;
+      const fieldKey = ({ paygtax: "paygTax", payg: "paygTax", reimbursement: "reimb", netpay: "netPay" })[secondHeader[column]] || secondHeader[column];
+      if (!currentEmployee || !fieldKeys.has(fieldKey)) continue;
+      let employeeGroup = wideGroups.find((group) => group.name.toLowerCase() === currentEmployee.toLowerCase());
+      if (!employeeGroup) { employeeGroup = { name: currentEmployee, columns: {} }; wideGroups.push(employeeGroup); }
+      employeeGroup.columns[fieldKey] = column;
+    }
+    const completeGroups = wideGroups.filter((group) => TAX_FIELDS.every((field) => Number.isInteger(group.columns[field.key])));
+    if (!completeGroups.length) {
+      result.errors.push("Could not find employee groups with Ordinary, PAYG Tax, Super, Reimb, and Net Pay columns. Use the downloaded template or the two-row employee header from the Taxes table.");
+      return result;
+    }
+    const quote = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+    const longRows = ["FINANCIAL YEAR\tMONTH\tPAY PERIOD\tEMPLOYEE\tORDINARY\tPAYG TAX\tSUPER\tREIMB\tNET PAY"];
+    rows.slice(2).forEach((row) => {
+      if (!row.some((cell) => cell.trim())) return;
+      const rawFinancialYear = financialYearColumn >= 0 ? row[financialYearColumn] || "" : "";
+      for (const group of completeGroups) {
+        const values = [rawFinancialYear, row[columns.month] || "", row[columns.payPeriod] || "", group.name, ...TAX_FIELDS.map((field) => row[group.columns[field.key]] || "0")];
+        if (values.slice(1).some((value) => String(value).trim())) longRows.push(values.map(quote).join("\t"));
+      }
+    });
+    return parseTaxImportText(longRows.join("\n"), defaultFinancialYear, employees);
+  }
+  const required = ["month", "payPeriod", "employee", "ordinary", "paygTax", "super", "reimb", "netPay"];
+  const missing = required.filter((key) => columns[key] < 0);
+  if (missing.length) { result.errors.push(`Missing required column${missing.length === 1 ? "" : "s"}: ${missing.map((key) => key === "payPeriod" ? "PAY PERIOD" : key === "paygTax" ? "PAYG TAX" : key === "netPay" ? "NET PAY" : key.toUpperCase()).join(", ")}.`); return result; }
+  const employeeByName = new Map();
+  employees.forEach((employee) => {
+    employeeByName.set(employee.name.trim().toLowerCase().replace(/\s+/g, " "), employee);
+    employeeByName.set(employee.id.toLowerCase(), employee);
+  });
+  const groups = new Map();
+  rows.slice(1).forEach((row, offset) => {
+    const line = offset + 2;
+    try {
+      const rawMonth = row[columns.month]?.trim() || "";
+      const rawYear = columns.financialYear >= 0 ? row[columns.financialYear]?.trim() : "";
+      const givenYear = rawYear.replace(/^FY\s*/i, "");
+      let financialYear = givenYear || defaultFinancialYear;
+      if (!/^\d{4}-\d{2}$/.test(financialYear) || Number(financialYear.slice(5)) !== (Number(financialYear.slice(0, 4)) + 1) % 100) throw new Error(`Invalid financial year “${rawYear}”.`);
+      let monthKey = "";
+      const monthDate = /^(\d{4})-(\d{1,2})$/.exec(rawMonth);
+      if (monthDate) {
+        monthKey = `${monthDate[1]}-${String(Number(monthDate[2])).padStart(2, "0")}`;
+        const inferredYear = financialYearForMonth(monthKey);
+        if (rawYear && inferredYear !== financialYear) throw new Error(`Month ${rawMonth} does not belong to FY ${financialYear}.`);
+        if (!rawYear) financialYear = inferredYear;
+      } else {
+        const numericMonth = /^\d{1,2}$/.test(rawMonth) ? Number(rawMonth) : 0;
+        const monthIndex = numericMonth >= 1 && numericMonth <= 12
+          ? (numericMonth >= 7 ? numericMonth - 7 : numericMonth + 5)
+          : TAX_MONTHS.findIndex((name) => name.toLowerCase() === rawMonth.toLowerCase());
+        if (monthIndex < 0) throw new Error(`Invalid month “${rawMonth}”. Use a month name or YYYY-MM.`);
+        monthKey = taxMonthKey(financialYear, monthIndex);
+      }
+      const payPeriod = row[columns.payPeriod]?.trim().replace(/\s+/g, " ") || "";
+      if (!payPeriod || payPeriod.length > 120) throw new Error("PAY PERIOD is required and must be 120 characters or fewer.");
+      const employeeName = row[columns.employee]?.trim().replace(/\s+/g, " ") || "";
+      const employee = employeeByName.get(employeeName.toLowerCase()) || employeeByName.get(employeeName.toLowerCase().replace(/\s+/g, " "));
+      if (!employee) throw new Error(`Employee “${employeeName || "(blank)"}” is not in the active employee list.`);
+      const values = { name: employee.name };
+      for (const field of TAX_FIELDS) {
+        const raw = row[columns[field.key]]?.trim() || "0";
+        values[field.key] = parseLedgerMoney(raw);
+        if (Math.abs(values[field.key]) > 999999999) throw new Error(`${field.label} exceeds the allowed amount.`);
+      }
+      const id = taxPeriodId(financialYear, monthKey, payPeriod);
+      if (!groups.has(id)) groups.set(id, { id, financialYear, month: monthKey, payPeriod, employees: {} });
+      const group = groups.get(id);
+      if (group.employees[employee.id]) throw new Error(`${employee.name} is repeated for this pay period.`);
+      group.employees[employee.id] = values;
+      result.rowCount += 1;
+    } catch (error) { result.errors.push(`Row ${line}: ${error.message}`); }
+  });
+  if (result.rowCount > 500) result.errors.push("Payroll imports are limited to 500 employee-period rows at a time.");
+  result.groups = [...groups.values()];
+  return result;
+}
+
 function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNotice }) {
   const [financialYear, setFinancialYear] = useState(currentFinancialYear);
   const [editingPeriod, setEditingPeriod] = useState(null);
   const [showAddPeriod, setShowAddPeriod] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [newEmployeeName, setNewEmployeeName] = useState("");
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const [employeeBusy, setEmployeeBusy] = useState(false);
   const [employeeError, setEmployeeError] = useState("");
   const employees = useMemo(() => taxEmployeeList(storedEmployees), [storedEmployees]);
@@ -1050,12 +1277,14 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
   }, [taxPeriods]);
   const yearPeriods = useMemo(() => taxPeriods.filter((item) => item.financialYear === financialYear)
     .sort((a, b) => taxMonthIndex(financialYear, a.month) - taxMonthIndex(financialYear, b.month) || a.payPeriod.localeCompare(b.payPeriod)), [taxPeriods, financialYear]);
-  const monthlyTotals = useMemo(() => TAX_MONTHS.map((name, index) => {
-    const rows = yearPeriods.filter((item) => item.month === taxMonthKey(financialYear, index));
-    const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, rows.reduce((sum, item) => sum + Object.values(item.employees || {}).reduce((sub, value) => sub + Number(value?.[key] || 0), 0), 0)]));
-    return { name, index, totals };
-  }), [yearPeriods, financialYear]);
-  const yearTotals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, monthlyTotals.reduce((sum, monthData) => sum + monthData.totals[key], 0)]));
+  const yearTotals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, yearPeriods.reduce((sum, period) => sum + Object.values(period.employees || {}).reduce((sub, value) => sub + Number(value?.[key] || 0), 0), 0)]));
+  const displayEmployees = useMemo(() => {
+    const visible = new Map(employees.map((employee) => [employee.id, employee]));
+    yearPeriods.forEach((period) => Object.entries(period.employees || {}).forEach(([id, values]) => {
+      if (!visible.has(id)) visible.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
+    }));
+    return [...visible.values()];
+  }, [employees, yearPeriods]);
 
   async function addEmployee(event) {
     event.preventDefault();
@@ -1063,13 +1292,13 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
     const name = newEmployeeName.trim().replace(/\s+/g, " ");
     if (!name) return;
     if (name.length > 100) { setEmployeeError("Employee names must be 100 characters or fewer."); return; }
-    if (employees.some((employee) => employee.name.toLowerCase() === name.toLowerCase())) { setEmployeeError("That employee is already listed."); return; }
+    if (DEFAULT_TAX_EMPLOYEES.some((employee) => employee.name.toLowerCase() === name.toLowerCase()) || storedEmployees.some((employee) => employee.name?.trim().toLowerCase() === name.toLowerCase())) { setEmployeeError("That employee has already been listed, including employees removed from this year’s payroll."); return; }
     setEmployeeBusy(true);
     try {
       const employeeRef = doc(collection(db, "taxEmployees"));
       const auditRef = doc(collection(db, "auditLogs"));
       const actorEmail = user.email || "";
-      const after = { name, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
+      const after = { name, active: true, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
       const batch = writeBatch(db);
       batch.set(employeeRef, after);
       batch.set(auditRef, { collection: "taxEmployees", documentId: employeeRef.id, action: "create", actorUid: user.uid, actorEmail, before: null, after, occurredAt: serverTimestamp() });
@@ -1104,22 +1333,109 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
     onNotice(priorPeriod ? "Payroll period updated." : "Payroll period added.");
   }
 
+  async function removeEmployee() {
+    const employee = employees.find((item) => item.id === selectedEmployeeId);
+    if (!employee || !window.confirm(`Remove ${employee.name} from future payroll entries? Existing pay periods will remain in the history.`)) return;
+    setEmployeeError(""); setEmployeeBusy(true);
+    const employeeRef = doc(db, "taxEmployees", employee.id);
+    const auditRef = doc(collection(db, "auditLogs"));
+    const actorEmail = user.email || "";
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(employeeRef);
+        const before = snapshot.exists() ? snapshot.data() : null;
+        if (before?.active === false) throw new Error("This employee was already removed. Refresh the page.");
+        const nowFields = { updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
+        const after = before
+          ? { ...before, active: false, ...nowFields }
+          : { name: employee.name, active: false, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), ...nowFields };
+        transaction.set(employeeRef, after);
+        transaction.set(auditRef, { collection: "taxEmployees", documentId: employee.id, action: "archive", actorUid: user.uid, actorEmail, before, after, occurredAt: serverTimestamp() });
+      });
+      setSelectedEmployeeId("");
+      onNotice(`${employee.name} removed from future payroll entries. Existing payroll history is preserved.`);
+    } catch (error) { setEmployeeError(errorMessage(error)); }
+    finally { setEmployeeBusy(false); }
+  }
+
+  async function importTaxPeriods(groups) {
+    const actorEmail = user.email || "";
+    for (const group of groups) {
+      const periodRef = doc(db, "taxPeriods", group.id);
+      const auditRef = doc(collection(db, "auditLogs"));
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(periodRef);
+        const before = snapshot.exists() ? snapshot.data() : null;
+        const after = {
+          financialYear: group.financialYear, month: group.month, payPeriod: group.payPeriod,
+          employees: { ...(before?.employees || {}), ...group.employees },
+          ...(before ? { createdBy: before.createdBy, createdByEmail: before.createdByEmail, createdAt: before.createdAt } : { createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp() }),
+          updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id,
+        };
+        transaction.set(periodRef, after);
+        transaction.set(auditRef, { collection: "taxPeriods", documentId: periodRef.id, action: before ? "update" : "create", actorUid: user.uid, actorEmail, before, after, occurredAt: serverTimestamp() });
+      });
+    }
+    setShowImport(false);
+    onNotice(`Imported payroll data for ${groups.length} pay period${groups.length === 1 ? "" : "s"}. Existing employees in those periods were kept.`);
+  }
+
   return <>
     <div className="page-heading taxes-page-heading"><div><div className="eyebrow dark">Payroll And Tax</div><h1>Taxes</h1><p>Review payroll by financial year and pay period, with totals for each employee.</p></div><div className="tax-year-picker"><label>Financial year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label></div></div>
-    <section className="panel tax-summary-panel"><div className="panel-heading"><div><h2>FY {financialYear} Summary</h2><p>Totals by month from July through June.</p></div></div><div className="table-wrap"><table className="tax-summary-table"><thead><tr><th>Month</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{monthlyTotals.map((item) => <tr key={item.name}><th>{item.name}</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(item.totals[field.key])}</td>)}</tr>)}<tr className="tax-total-row"><th>FY Total</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(yearTotals[field.key])}</td>)}</tr></tbody></table></div></section>
-    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Each row totals all employees for the selected period.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} employees</span>{canEdit && <button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button>}</div></div>
-      {canEdit && <form className="tax-employee-form" onSubmit={addEmployee}><label>Add Employee<input maxLength={100} value={newEmployeeName} onChange={(event) => setNewEmployeeName(event.target.value)} placeholder="Employee name" /></label><button className="secondary-button" disabled={employeeBusy || !newEmployeeName.trim()}>{employeeBusy ? "Adding…" : "Add Employee"}</button>{employeeError && <span className="form-error">{employeeError}</span>}</form>}
-      <div className="table-wrap tax-table-wrap"><table className="tax-payroll-table"><thead><tr><th rowSpan="2">Sr. No.</th><th rowSpan="2">Month</th><th rowSpan="2">Pay Period</th><th className="tax-total-group" colSpan={TAX_FIELDS.length}>Pay Period Totals</th>{employees.map((employee) => <th key={employee.id} className="tax-employee-group" colSpan={TAX_FIELDS.length}>{employee.name}</th>)}</tr><tr>{["totals", ...employees.map((employee) => employee.id)].map((employeeId) => TAX_FIELDS.map((field) => <th key={`${employeeId}-${field.key}`}>{field.label}</th>))}</tr></thead><tbody>{yearPeriods.map((period, index) => {
+    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Each row totals all employees for the selected period. Existing entries stay available after an employee is removed.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} active employees</span>{canEdit && <><button className="secondary-button" onClick={() => setShowImport(true)}><Icon name="download" />Import payroll</button><button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button></>}</div></div>
+      {canEdit && <div className="tax-employee-management"><form className="tax-employee-form" onSubmit={addEmployee}><label>Add Employee<input maxLength={100} value={newEmployeeName} onChange={(event) => setNewEmployeeName(event.target.value)} placeholder="Employee name" /></label><button className="secondary-button" disabled={employeeBusy || !newEmployeeName.trim()}>{employeeBusy ? "Saving…" : "Add Employee"}</button></form><form className="tax-employee-form remove-tax-employee-form" onSubmit={(event) => { event.preventDefault(); removeEmployee(); }}><label>Remove Employee<select value={selectedEmployeeId} onChange={(event) => setSelectedEmployeeId(event.target.value)}><option value="">Choose an employee</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label><button className="secondary-button" disabled={employeeBusy || !selectedEmployeeId}><Icon name="trash" />Remove Employee</button></form>{employeeError && <div className="form-error tax-employee-error">{employeeError}</div>}</div>}
+      <div className="table-wrap tax-table-wrap"><table className="tax-payroll-table"><thead><tr><th rowSpan="2">Sr. No.</th><th rowSpan="2">Month</th><th rowSpan="2">Pay Period</th><th className="tax-total-group" colSpan={TAX_FIELDS.length}>Pay Period Totals</th>{displayEmployees.map((employee) => <th key={employee.id} className={`tax-employee-group ${employee.archived ? "tax-archived-employee" : ""}`} colSpan={TAX_FIELDS.length}>{employee.name}{employee.archived ? " · Archived" : ""}</th>)}</tr><tr>{["totals", ...displayEmployees.map((employee) => employee.id)].map((employeeId) => TAX_FIELDS.map((field) => <th key={`${employeeId}-${field.key}`}>{field.label}</th>))}</tr></thead><tbody>{yearPeriods.map((period, index) => {
         const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, Object.values(period.employees || {}).reduce((sum, value) => sum + Number(value?.[key] || 0), 0)]));
-        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTHS[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{employees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
-      })}{yearPeriods.length > 0 && <tr className="tax-total-row"><td colSpan="3">FY Total</td>{TAX_FIELDS.map((field) => <td key={`year-total-${field.key}`} className="tax-total-cell">{CURRENCY.format(yearTotals[field.key])}</td>)}{employees.map((employee) => TAX_FIELDS.map((field) => {
+        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTHS[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
+      })}{yearPeriods.length > 0 && <tr className="tax-total-row"><td colSpan="3">FY Total</td>{TAX_FIELDS.map((field) => <td key={`year-total-${field.key}`} className="tax-total-cell">{CURRENCY.format(yearTotals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => {
         const total = yearPeriods.reduce((sum, period) => sum + Number(period.employees?.[employee.id]?.[field.key] || 0), 0);
         return <td key={`year-${employee.id}-${field.key}`}>{CURRENCY.format(total)}</td>;
       }))}</tr>}</tbody></table>{yearPeriods.length === 0 && <div className="admin-empty">No pay periods have been entered for FY {financialYear}.</div>}</div>
     </section>
-    {showAddPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} user={user} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
-    {editingPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} user={user} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
+    {showAddPeriod && <TaxPeriodModal financialYear={financialYear} employees={employees} period={null} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
+    {editingPeriod && <TaxPeriodModal financialYear={financialYear} employees={displayEmployees} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
+    {showImport && <TaxImportModal financialYear={financialYear} employees={employees} onClose={() => setShowImport(false)} onImport={importTaxPeriods} />}
   </>;
+}
+
+function TaxImportModal({ financialYear, employees, onClose, onImport }) {
+  const [text, setText] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const parsed = useMemo(() => parseTaxImportText(text, financialYear, employees), [text, financialYear, employees]);
+  function downloadTemplate() {
+    const header = "FINANCIAL YEAR,MONTH,PAY PERIOD,EMPLOYEE,ORDINARY,PAYG TAX,SUPER,REIMB,NET PAY\r\n";
+    const sample = `FY ${financialYear},July,01 Jul ${financialYear.slice(0, 4)} to 14 Jul ${financialYear.slice(0, 4)},${employees[0]?.name || "Employee Name"},0,0,0,0,0\r\n`;
+    const url = URL.createObjectURL(new Blob([header, sample], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = "tax-payroll-import-template.csv"; link.click(); URL.revokeObjectURL(url);
+  }
+  async function loadFile(event) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setError(""); setFileName(file.name); setText(await file.text());
+  }
+  async function submit(event) {
+    event.preventDefault(); setError("");
+    if (!parsed.rowCount || parsed.errors.length) return;
+    setBusy(true);
+    try { await onImport(parsed.groups); onClose(); }
+    catch (problem) { setError(errorMessage(problem)); }
+    finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
+    <section className="modal-card import-modal tax-import-modal" role="dialog" aria-modal="true" aria-labelledby="tax-import-title">
+      <div className="modal-heading"><div><span className="eyebrow dark">FY {financialYear}</span><h2 id="tax-import-title">Import Payroll</h2><p>Upload or paste one row per employee for each pay period.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy}>×</button></div>
+      <form onSubmit={submit}>
+        <div className="import-file-control"><label>Choose a CSV/TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={loadFile} disabled={busy} /></label><button type="button" className="secondary-button import-template-button" onClick={downloadTemplate}><Icon name="download" />Download template</button></div>
+        {fileName && <div className="import-file-name">Loaded: {fileName}</div>}
+        <label className="import-paste-label">Or paste rows from Excel<textarea value={text} onChange={(event) => { setText(event.target.value); setFileName(""); setError(""); }} rows="9" placeholder={`FINANCIAL YEAR\tMONTH\tPAY PERIOD\tEMPLOYEE\tORDINARY\tPAYG TAX\tSUPER\tREIMB\tNET PAY\nFY ${financialYear}\tJuly\t01 Jul ${financialYear.slice(0, 4)} to 14 Jul ${financialYear.slice(0, 4)}\t${employees[0]?.name || "Employee Name"}\t0\t0\t0\t0\t0`} disabled={busy} /></label>
+        {text.trim() && <div className="import-preview"><div className="import-summary"><div><strong>{parsed.rowCount}</strong><span>employee rows ready</span></div><div><strong>{parsed.groups.length}</strong><span>pay periods</span></div><div><strong>{parsed.errors.length}</strong><span>rows with errors</span></div></div>{parsed.errors.length > 0 && <div className="tax-import-errors">{parsed.errors.slice(0, 8).map((item) => <div key={item}>{item}</div>)}{parsed.errors.length > 8 && <div>And {parsed.errors.length - 8} more…</div>}</div>}</div>}
+        {error && <div className="form-error modal-error">{error}</div>}
+        <div className="modal-actions"><span className="modal-note"><Icon name="info" />Use the template’s long format; existing employees in a period will be kept.</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy || !parsed.rowCount || parsed.errors.length > 0}>{busy ? "Importing…" : "Import payroll"}</button></div>
+      </form>
+    </section>
+  </div>;
 }
 
 function TaxPeriodModal({ financialYear, employees, period, onClose, onSave }) {
@@ -1161,13 +1477,13 @@ function TaxPeriodModal({ financialYear, employees, period, onClose, onSave }) {
   </section></div>;
 }
 
-function AuditLogPage({ auditLogs }) {
+function AuditLogPage({ auditLogs, users: managedUsers = [], hasMore, loading, onLoadOlder }) {
   const [selectedUser, setSelectedUser] = useState("");
-  const users = [...new Set(auditLogs.map((item) => item.actorEmail || "System"))].sort((a, b) => a.localeCompare(b));
+  const users = [...new Set([...managedUsers.map((item) => item.email), ...auditLogs.map((item) => item.actorEmail || "System")].filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const filteredLogs = selectedUser ? auditLogs.filter((item) => (item.actorEmail || "System") === selectedUser) : auditLogs;
   return <>
     <div className="page-heading"><div><div className="eyebrow dark">Audit Log</div><h1>Audit Log</h1><p>Full recorded history of account activity and financial changes.</p></div></div>
-    <section className="panel account-panel"><div className="panel-heading audit-panel-heading"><div><h2>Activity History</h2><p>Changes are recorded in plain language. Audit documents cannot be edited or deleted in the app.</p></div><label className="audit-user-filter">Filter by user<select value={selectedUser} onChange={(event) => setSelectedUser(event.target.value)}><option value="">All users</option>{users.map((email) => <option key={email} value={email}>{email}</option>)}</select></label><span className="panel-count">{filteredLogs.length} of {auditLogs.length} events</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{filteredLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || "System"}</td><td><span className="request-status completed">{auditActionLabel(item)}</span></td><td>{auditRecordLabel(item)}</td><td><AuditDetails item={item} /></td></tr>)}</tbody></table>{filteredLogs.length === 0 && <div className="admin-empty">No activity matches this user filter.</div>}</div></section>
+    <section className="panel account-panel"><div className="panel-heading audit-panel-heading"><div><h2>Activity History</h2><p>Changes are recorded in plain language. Audit documents cannot be edited or deleted in the app.</p></div><label className="audit-user-filter">Filter by user<select value={selectedUser} onChange={(event) => setSelectedUser(event.target.value)}><option value="">All users</option>{users.map((email) => <option key={email} value={email}>{email}</option>)}</select></label><span className="panel-count">{filteredLogs.length} shown · {auditLogs.length} loaded</span></div><div className="table-wrap"><table className="admin-table audit-table"><thead><tr><th>WHEN</th><th>WHO</th><th>CHANGE</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{filteredLogs.map((item) => <tr key={item.id}><td>{formatAuditTime(item.occurredAt)}</td><td>{item.actorEmail || "System"}</td><td><span className="request-status completed">{auditActionLabel(item)}</span></td><td>{auditRecordLabel(item)}</td><td><AuditDetails item={item} /></td></tr>)}</tbody></table>{filteredLogs.length === 0 && <div className="admin-empty">No activity matches this user filter.</div>}</div>{hasMore && <div className="audit-load-more"><button className="secondary-button" onClick={onLoadOlder} disabled={loading}><Icon name="history" />{loading ? "Loading older activity…" : "Load older activity"}</button></div>}</section>
   </>;
 }
 
@@ -1260,7 +1576,7 @@ function StatCard({ label, amount, icon, tone }) {
   return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} /></div><div><span className="stat-label">{label}</span><strong className="stat-value">{amount}</strong></div></div>;
 }
 
-function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntries, periods, selectedSupplier, setSelectedSupplier, canEdit, onAdd, onEdit, onAddSupplier, onImport, onDelete, user }) {
+function LedgerPage({ category, month, setMonth, suppliers, archivedSuppliers = [], entries, currentEntries, periods, selectedSupplier, setSelectedSupplier, canEdit, onAdd, onEdit, onAddSupplier, onImport, onDelete, user }) {
   const [periodMode, setPeriodMode] = useState("month");
   const [invoiceToView, setInvoiceToView] = useState(null);
   const [weekValue, setWeekValue] = useState(isoWeekValue());
@@ -1302,7 +1618,7 @@ function LedgerPage({ category, month, setMonth, suppliers, entries, currentEntr
     <section className="panel ledger-panel">
       <div className="panel-heading"><div><h2>{indirect ? "Indirect Cost Transactions" : subcontractor ? "Subcontractor Transactions" : "Supplier Transactions"}</h2><p>Choose a {entityName} to review its entries for {periodLabel}.</p></div><div className="panel-actions">{canEdit && <button className="secondary-button" onClick={onImport}>Import transactions</button>}{canEdit && <button className="secondary-button add-supplier" onClick={onAddSupplier}><Icon name="plus" />{indirect ? "Add cost item" : subcontractor ? "Add subcontractor" : "Add supplier"}</button>}{canEdit && <button className="primary-button" onClick={() => onAdd(defaultEntryDate)} disabled={!defaultEntryDate || isDateLocked(defaultEntryDate)}><Icon name="plus" />Add entry</button>}</div></div>
       {periodMode === "month" && lockedMonths.has(month) && <div className="locked-period-banner"><Icon name="lock" />This month is locked. Entries cannot be added, edited, or deleted until an authorized person unlocks it.</div>}{periodMode === "undated" && lockedMonths.has("undated") && <div className="locked-period-banner"><Icon name="lock" />Undated entries are locked. Unlock this period before changing them.</div>}
-      <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : subcontractor ? "Subcontractor" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {entityPlural}</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
+      <div className="filters-row"><label className="filter-control"><span>{indirect ? "Cost item" : subcontractor ? "Subcontractor" : "Supplier"}</span><select value={selectedSupplier} onChange={(event) => setSelectedSupplier(event.target.value)}><option value="">All {entityPlural}</option>{suppliers.map((supplier) => { const archived = archivedSuppliers.some((item) => item.category === category && item.name.toLowerCase() === supplier.toLowerCase()); return <option key={supplier} value={supplier}>{supplier}{archived ? " · Archived" : ""}</option>; })}</select></label><div className="entry-count"><span className="count-dot" />{periodEntries.length} {periodEntries.length === 1 ? "entry" : "entries"}</div></div>
       {periodEntries.length === 0 ? <EmptyState title={`No entries for this ${periodName}`} text="Choose another period or add the first transaction for this period." /> : <div className="table-wrap"><table className={`ledger-table ${indirect ? "indirect-ledger-table" : ""} ${subcontractor ? "subcontractor-ledger-table" : ""}`}><thead><tr>{!indirect && !selectedSupplier && <th>{subcontractor ? "SUBCONTRACTOR" : "SUPPLIER"}</th>}{showCostItem && <th>COST ITEM</th>}{subcontractor ? <><th>DATE</th><th>TYPE</th><th>INV REF</th><th>PROJECT CODE</th><th>APPROVED BY</th><th>TIMESHEET / PERIOD ENDING</th></> : <><th>DATE</th><th>TYPE</th><th>REF</th>{!indirect && <><th>PROJECT CODE</th><th>PO #</th></>}<th>DESCRIPTION</th></>}<th className="num">DEBIT</th><th className="num">CREDIT</th><th className="num">BALANCE</th><th className="invoice-head">VIEW INVOICE</th>{canEdit && <th className="action-head">ACTIONS</th>}</tr></thead><tbody>{periodEntries.map((entry) => <tr key={entry.id}>{!indirect && !selectedSupplier && <td className="supplier-name-cell">{entry.supplier}</td>}{showCostItem && <td className="cost-item-cell">{entry.supplier}</td>}{subcontractor ? <><td className="date-cell">{entry.date ? formatDate(entry.date) : "—"}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td><td>{entry.projectCode || "—"}</td><td>{entry.approvedBy || "—"}</td><td>{entry.timesheetPeriodEnding || "—"}</td></> : <><td className="date-cell">{entry.date ? formatDate(entry.date) : "Undated"}</td><td><span className={`type-chip ${entry.type === "EXPENSE" ? "expense" : "payment"}`}>{entry.type}</span></td><td>{entry.ref || "—"}</td>{!indirect && <><td>{entry.projectCode || "—"}</td><td>{entry.poNumber || "—"}</td></>}<td className="description-cell">{entry.description || "—"}</td></>}<td className="num money-cell">{entry.debit ? CURRENCY.format(Number(entry.debit)) : "—"}</td><td className="num money-cell">{entry.credit ? CURRENCY.format(Number(entry.credit)) : "—"}</td><td className="num money-cell balance-cell">{formatAmount(balances.get(entry.id))}</td><td className="invoice-action-cell">{entry.invoicePublicId ? <button type="button" className="view-invoice-button" onClick={() => setInvoiceToView(entry)}>View invoice</button> : "—"}</td>{canEdit && <td className="action-cell"><button className="edit-button" onClick={() => onEdit(entry)} aria-label={`Edit entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="edit" /></button><button className="edit-button delete-button" onClick={() => onDelete(entry)} aria-label={`Delete entry ${entry.ref || entry.date}`} disabled={isDateLocked(entry.date)}><Icon name="trash" /></button></td>}</tr>)}</tbody><tfoot><tr><td colSpan={ledgerEntityColumnSpan}>{indirect ? "TOTALS" : periodMode === "year" ? "Year totals" : periodMode === "month" ? "Month totals" : periodMode === "week" ? "Week totals" : "Range totals"}</td><td className="num">{CURRENCY.format(expenses)}</td><td className="num">{CURRENCY.format(payments)}</td><td className="num">{formatAmount(visibleBalance)}</td><td />{canEdit && <td />}</tr></tfoot></table></div>}
       <div className="table-footnote"><Icon name="lock" />Changes are recorded in the permanent audit log. Deletion requires confirmation.</div>
     </section>
@@ -1357,7 +1673,7 @@ function InvoiceViewer({ entry, user, onClose }) {
   </div>;
 }
 
-function SummaryPage({ category, setCategory, month, setMonth, entries, periods, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock, onToggleYearLock }) {
+function SummaryPage({ category, setCategory, month, setMonth, entries, periods, taxPeriods, canViewTaxes, isMonthLocked, canManagePeriods, canExport, onExport, onTogglePeriodLock, onToggleYearLock }) {
   const [periodMode, setPeriodMode] = useState("month");
   const [weekValue, setWeekValue] = useState(isoWeekValue());
   const [customStart, setCustomStart] = useState(`${month}-01`);
@@ -1365,6 +1681,7 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
   const [lockBusy, setLockBusy] = useState(false);
   const [lockError, setLockError] = useState("");
   const indirect = category === "indirect";
+  const isTaxSummary = category === "taxes" && canViewTaxes;
   const selectedYear = month.slice(0, 4);
   const yearMonths = Array.from({ length: 12 }, (_, index) => `${selectedYear}-${String(index + 1).padStart(2, "0")}`);
   const lockedMonthIds = new Set(periods.filter((period) => period.locked).map((period) => period.id));
@@ -1375,14 +1692,20 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
     try { await task(); } catch (problem) { setLockError(errorMessage(problem)); }
     finally { setLockBusy(false); }
   }
-  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), selectedYear])].sort((a, b) => b.localeCompare(a));
+  const availableYears = [...new Set([...entries.map((entry) => entry.date?.slice(0, 4)).filter(Boolean), ...taxPeriods.map((item) => item.month?.slice(0, 4)).filter(Boolean), selectedYear])].sort((a, b) => b.localeCompare(a));
   const weekRange = periodMode === "week" ? isoWeekRange(weekValue) : null;
   const validCustom = Boolean(customStart && customEnd && customStart <= customEnd);
-  const range = periodMode === "week" ? weekRange : periodMode === "custom" && validCustom ? { start: customStart, end: customEnd } : null;
-  const start = periodMode === "year" ? `${selectedYear}-01-01` : periodMode === "month" ? `${month}-01` : range?.start || "";
-  const end = periodMode === "year" ? `${selectedYear}-12-31` : periodMode === "month" ? `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}` : range?.end || "";
-  const periodLabel = periodMode === "undated" ? "Undated entries" : periodMode === "year" ? selectedYear : periodMode === "month" ? monthLabel(month) : range ? dateRangeLabel(range.start, range.end) : "Choose a valid date range";
-  const periodEntries = entries.filter((entry) => periodMode === "undated"
+  const monthRange = { start: `${month}-01`, end: `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}` };
+  const range = periodMode === "year" ? (isTaxSummary
+    ? { start: `${selectedYear}-07-01`, end: `${Number(selectedYear) + 1}-06-30` }
+    : { start: `${selectedYear}-01-01`, end: `${selectedYear}-12-31` })
+    : periodMode === "month" ? monthRange
+      : periodMode === "week" ? weekRange
+        : periodMode === "custom" && validCustom ? { start: customStart, end: customEnd } : null;
+  const start = range?.start || "";
+  const end = range?.end || "";
+  const periodLabel = periodMode === "undated" ? "Undated entries" : periodMode === "year" ? (isTaxSummary ? `FY ${selectedYear}-${String(Number(selectedYear) + 1).slice(-2)}` : selectedYear) : periodMode === "month" ? monthLabel(month) : range ? dateRangeLabel(range.start, range.end) : "Choose a valid date range";
+  const periodEntries = isTaxSummary ? [] : entries.filter((entry) => periodMode === "undated"
     ? category === "indirect" && entry.category === category && !entry.date
     : entry.category === category && start && end && entry.date && entry.date >= start && entry.date <= end);
   const suppliersWithEntries = [...new Set(periodEntries.map((entry) => entry.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -1398,15 +1721,29 @@ function SummaryPage({ category, setCategory, month, setMonth, entries, periods,
   });
   const totals = rows.reduce((total, row) => ({ expense: total.expense + row.expense, payment: total.payment + row.payment, balance: total.balance + row.balance }), { expense: 0, payment: 0, balance: 0 });
   const periodKind = periodMode === "undated" ? "undated period" : periodMode === "year" ? "year" : periodMode === "month" ? "month" : periodMode === "week" ? "week" : "date range";
+  const taxMonthKeys = summaryTaxMonths(periodMode, month, selectedYear, range);
   return <>
-    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">Cash Flow Reporting</div><h1>Summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>View period</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">Year</option><option value="week">Week</option>{indirect && <option value="undated">Undated entries</option>}<option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />Reporting year</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{periodMode === "month" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isMonthLocked))}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{periodMode === "undated" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isUndatedLocked, "undated"))}><Icon name={isUndatedLocked ? "unlock" : "lock"} />{isUndatedLocked ? "Unlock undated entries" : "Lock undated entries"}</button>}{periodMode === "year" && canManagePeriods && lockedYearMonths.length < 12 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, true))}><Icon name="lock" />{lockBusy ? "Updating…" : "Lock all 12 months"}</button>}{periodMode === "year" && canManagePeriods && lockedYearMonths.length > 0 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, false))}><Icon name="unlock" />{lockBusy ? "Updating…" : "Unlock locked months"}</button>}{canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
-    {periodMode === "month" && isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}{periodMode === "undated" && isUndatedLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />Undated entries are closed. Authorized editors cannot change them.</div>}
-    {periodMode === "year" && <section className={lockedYearMonths.length === 12 ? "year-lock-status fully-locked" : "year-lock-status"}><div><Icon name={lockedYearMonths.length === 12 ? "lock" : "info"} /><span><strong>{lockedYearMonths.length} of 12 months locked</strong><small>{lockedYearMonths.length === 12 ? `All entries dated in ${selectedYear} are locked.` : `Year-wide locking blocks edits to every month in ${selectedYear}.`}</small></span></div><div className="year-month-badges">{yearMonths.map((monthId) => <span className={lockedMonthIds.has(monthId) ? "locked" : ""} key={monthId}>{new Intl.DateTimeFormat("en-AU", { month: "short" }).format(new Date(Number(monthId.slice(0, 4)), Number(monthId.slice(5, 7)) - 1, 1))}</span>)}</div></section>}
+    <div className="page-heading ledger-heading"><div><div className="eyebrow dark">Cash Flow Reporting</div><h1>Summary</h1><p>Review expenses, payments, and balances for the selected period.</p></div><div className="heading-actions"><label className="period-mode-picker"><span>{isTaxSummary ? "Tax view" : "View period"}</span><select value={periodMode} onChange={(event) => setPeriodMode(event.target.value)}><option value="month">Month</option><option value="year">{isTaxSummary ? "Financial year" : "Year"}</option><option value="week">Week</option>{indirect && <option value="undated">Undated entries</option>}<option value="custom">Custom range</option></select></label>{periodMode === "month" && <MonthPicker value={month} onChange={setMonth} />}{periodMode === "year" && <label className="month-picker"><span><Icon name="calendar" />{isTaxSummary ? "Financial year starting" : "Reporting year"}</span><select value={selectedYear} onChange={(event) => setMonth(`${event.target.value}-01`)}>{availableYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}{periodMode === "week" && <label className="month-picker"><span><Icon name="calendar" />Reporting week</span><input type="week" value={weekValue} onChange={(event) => setWeekValue(event.target.value)} /></label>}{periodMode === "custom" && <div className="custom-range-picker"><label><span>From</span><input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} /></label><label><span>To</span><input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}{!isTaxSummary && periodMode === "month" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isMonthLocked))}><Icon name={isMonthLocked ? "unlock" : "lock"} />{isMonthLocked ? "Unlock month" : "Lock month"}</button>}{!isTaxSummary && periodMode === "undated" && canManagePeriods && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onTogglePeriodLock(!isUndatedLocked, "undated"))}><Icon name={isUndatedLocked ? "unlock" : "lock"} />{isUndatedLocked ? "Unlock undated entries" : "Lock undated entries"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length < 12 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, true))}><Icon name="lock" />{lockBusy ? "Updating…" : "Lock all 12 months"}</button>}{!isTaxSummary && periodMode === "year" && canManagePeriods && lockedYearMonths.length > 0 && <button className="secondary-button" disabled={lockBusy} onClick={() => runPeriodLock(() => onToggleYearLock(selectedYear, false))}><Icon name="unlock" />{lockBusy ? "Updating…" : "Unlock locked months"}</button>}{!isTaxSummary && canExport && <button className="secondary-button" onClick={onExport}><Icon name="download" />Export Excel</button>}<button className="print-button" onClick={() => window.print()}><Icon name="print" />Print summary</button></div></div>
+    {!isTaxSummary && periodMode === "month" && isMonthLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />{monthLabel(month)} is closed. Authorized editors cannot change entries in this month.</div>}{!isTaxSummary && periodMode === "undated" && isUndatedLocked && <div className="locked-period-banner summary-lock-banner"><Icon name="lock" />Undated entries are closed. Authorized editors cannot change them.</div>}
+    {!isTaxSummary && periodMode === "year" && <section className={lockedYearMonths.length === 12 ? "year-lock-status fully-locked" : "year-lock-status"}><div><Icon name={lockedYearMonths.length === 12 ? "lock" : "info"} /><span><strong>{lockedYearMonths.length} of 12 months locked</strong><small>{lockedYearMonths.length === 12 ? `All entries dated in ${selectedYear} are locked.` : `Year-wide locking blocks edits to every month in ${selectedYear}.`}</small></span></div><div className="year-month-badges">{yearMonths.map((monthId) => <span className={lockedMonthIds.has(monthId) ? "locked" : ""} key={monthId}>{new Intl.DateTimeFormat("en-AU", { month: "short" }).format(new Date(Number(monthId.slice(0, 4)), Number(monthId.slice(5, 7)) - 1, 1))}</span>)}</div></section>}
     {lockError && <div className="error-bar">{lockError}</div>}
-    <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("frequent"); }}>Frequent suppliers</button><button className={category === "indirect" ? "selected" : ""} onClick={() => setCategory("indirect")}>Indirect costs</button><button className={category === "occasional" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("occasional"); }}>Occasional suppliers</button><button className={category === "subcontractors" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("subcontractors"); }}>Subcontractors</button></div><span className="summary-period">{periodLabel} · {rows.length} {rows.length === 1 ? "supplier" : "suppliers"} with entries</span></div>
-    <div className="stats-grid summary-stats"><StatCard label={`${periodLabel} expenses`} amount={CURRENCY.format(totals.expense)} icon="arrowDown" tone="peach" /><StatCard label={`${periodLabel} payments`} amount={CURRENCY.format(totals.payment)} icon="arrowUp" tone="mint" /><StatCard label="Balance at period end" amount={formatAmount(totals.balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(periodEntries.length)} icon="chart" tone="sand" /></div>
-    <section className="panel summary-panel"><div className="panel-heading"><div><h2>{titleCase(CATEGORY_LABELS[category])}</h2><p>{periodMode === "undated" ? "Only entries with no source date are shown. Their balance is calculated separately from dated periods." : "Only suppliers with transactions in this " + periodKind + " are shown. Balances include earlier activity through " + (end || "the selected period") + "."}</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>{category === "subcontractors" ? "SUBCONTRACTOR" : "SUPPLIER / COST ITEM"}</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />{periodMode === "undated" ? "Undated entries are calculated separately from dated months and years. All amounts are in AUD." : "Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD."}</div></section>
+    <div className="summary-toolbar"><div className="category-toggle"><button className={category === "frequent" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("frequent"); }}>Frequent suppliers</button><button className={category === "indirect" ? "selected" : ""} onClick={() => setCategory("indirect")}>Indirect costs</button><button className={category === "occasional" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("occasional"); }}>Occasional suppliers</button><button className={category === "subcontractors" ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("subcontractors"); }}>Subcontractors</button>{canViewTaxes && <button className={isTaxSummary ? "selected" : ""} onClick={() => { if (periodMode === "undated") setPeriodMode("month"); setCategory("taxes"); }}>Taxes</button>}</div><span className="summary-period">{isTaxSummary ? `${taxMonthKeys.length} selected tax month${taxMonthKeys.length === 1 ? "" : "s"}` : `${periodLabel} · ${rows.length} ${rows.length === 1 ? "supplier" : "suppliers"} with entries`}</span></div>
+    {!isTaxSummary && <div className="stats-grid summary-stats"><StatCard label={`${periodLabel} expenses`} amount={CURRENCY.format(totals.expense)} icon="arrowDown" tone="peach" /><StatCard label={`${periodLabel} payments`} amount={CURRENCY.format(totals.payment)} icon="arrowUp" tone="mint" /><StatCard label="Balance at period end" amount={formatAmount(totals.balance)} icon="wallet" tone="lavender" /><StatCard label="Transactions in period" amount={String(periodEntries.length)} icon="chart" tone="sand" /></div>}
+    {isTaxSummary ? <TaxesSummaryPanel taxPeriods={taxPeriods} monthKeys={taxMonthKeys} periodMode={periodMode} range={range} /> : <section className="panel summary-panel"><div className="panel-heading"><div><h2>{titleCase(CATEGORY_LABELS[category])}</h2><p>{periodMode === "undated" ? "Only entries with no source date are shown. Their balance is calculated separately from dated periods." : "Only suppliers with transactions in this " + periodKind + " are shown. Balances include earlier activity through " + (end || "the selected period") + "."}</p></div></div>{rows.length === 0 ? <EmptyState title={`No ${CATEGORY_LABELS[category].toLowerCase()} entries for this ${periodKind}`} text="Choose a different period or record a transaction to see it in the summary." /> : <div className="table-wrap"><table className="summary-table"><thead><tr><th>{category === "subcontractors" ? "SUBCONTRACTOR" : "SUPPLIER / COST ITEM"}</th><th className="num">EXPENSE</th><th className="num">PAYMENT</th><th className="num">BALANCE</th></tr><tr className="total-row"><th>TOTALS</th><th className="num">{formatAmount(totals.expense)}</th><th className="num">{formatAmount(totals.payment)}</th><th className="num">{formatAmount(totals.balance)}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.supplier}><td className="supplier-name-cell">{row.supplier}</td><td className="num">{formatAmount(row.expense)}</td><td className="num">{formatAmount(row.payment)}</td><td className="num balance-cell">{formatAmount(row.balance)}</td></tr>)}</tbody></table></div>}<div className="table-footnote"><Icon name="info" />{periodMode === "undated" ? "Undated entries are calculated separately from dated months and years. All amounts are in AUD." : "Income and costs in this table follow the selected dates. The balance is cumulative through the end of the period. All amounts are in AUD."}</div></section>}
   </>;
+}
+
+function TaxesSummaryPanel({ taxPeriods, monthKeys, periodMode, range }) {
+  const rows = monthKeys.map((monthKey) => {
+    const financialYear = financialYearForMonth(monthKey);
+    const records = taxPeriods.filter((period) => period.month === monthKey && period.financialYear === financialYear && taxPeriodMatchesRange(period, range, periodMode));
+    const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, records.reduce((sum, period) => sum + Object.values(period.employees || {}).reduce((employeeSum, employee) => employeeSum + Number(employee?.[key] || 0), 0), 0)]));
+    const [year, monthNumber] = monthKey.split("-").map(Number);
+    const monthName = new Intl.DateTimeFormat("en-AU", { month: "long" }).format(new Date(year, monthNumber - 1, 1));
+    return { monthKey, financialYear, monthName, totals };
+  });
+  const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, rows.reduce((sum, row) => sum + row.totals[key], 0)]));
+  return <section className="panel tax-summary-panel summary-tax-panel"><div className="panel-heading"><div><h2>Taxes Summary</h2><p>Payroll totals for {range?.start && range?.end ? dateRangeLabel(range.start, range.end) : "the selected period"}. Pay periods with date ranges are matched to the selected dates.</p></div></div>{rows.length === 0 ? <div className="admin-empty">Choose a dated period to view payroll totals.</div> : <div className="table-wrap"><table className="tax-summary-table"><thead><tr><th>Financial Year</th><th>Month</th>{TAX_FIELDS.map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.monthKey}><th>FY {row.financialYear}</th><td>{row.monthName}</td>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(row.totals[field.key])}</td>)}</tr>)}<tr className="tax-total-row"><th colSpan="2">Selected Period Total</th>{TAX_FIELDS.map((field) => <td key={field.key}>{CURRENCY.format(totals[field.key])}</td>)}</tr></tbody></table></div>}</section>;
 }
 
 function SettingsPage({ user, entries, canExport, colorMode, setColorMode, colorScheme, setColorScheme, onChangePassword }) {
@@ -1932,11 +2269,20 @@ function EntryModal({ category, entry, suppliers, selectedSupplier, month, locke
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !uploadingInvoice && onClose()}><section className="modal-card entry-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "Indirect Cost Ledger" : subcontractor ? "Subcontractor Ledger" : "Supplier Ledger"}</span><h2>{entry ? "Edit Entry" : "Add Entry"}</h2><p>Enter the transaction details below.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={uploadingInvoice}>×</button></div><form onSubmit={submit}><div className="form-grid"><label className="wide">{category === "indirect" ? "Cost item" : subcontractor ? "Subcontractor" : "Supplier"}<select required value={fields.supplier} onChange={(event) => change("supplier", event.target.value)}>{category === "indirect" ? <>{INDIRECT_GROUPS.map(({ group, items }) => <optgroup key={group} label={group}>{items.map((item) => <option key={item.account} value={item.account}>{item.item}{item.frequency ? ` · ${item.frequency}` : ""}</option>)}</optgroup>)}{suppliers.filter((item) => !INDIRECT_ACCOUNTS.some((standard) => standard.account === item)).map((item) => <option key={item} value={item}>{item}</option>)}</> : suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>{category === "indirect" && selectedIndirectAccount?.frequency && <span className="field-hint">Frequency: {selectedIndirectAccount.frequency}</span>}</label><label>Date<input type="date" required={category !== "indirect"} value={fields.date} onChange={(event) => change("date", event.target.value)} />{category === "indirect" && <span className="field-hint">Leave blank when the source statement has no date.</span>}</label><label>{subcontractor ? "INV REF" : "Reference"}<input maxLength="80" value={fields.ref} onChange={(event) => change("ref", event.target.value)} placeholder="Invoice or receipt ref" /></label>{category !== "indirect" && <><label>Project code<input maxLength="40" value={fields.projectCode} onChange={(event) => change("projectCode", event.target.value)} placeholder="e.g. 22195" /></label>{!subcontractor && <label>PO #<input maxLength="40" value={fields.poNumber} onChange={(event) => change("poNumber", event.target.value)} placeholder="Purchase order number" /></label>}{subcontractor && <><label>Approved By<input maxLength="100" value={fields.approvedBy} onChange={(event) => change("approvedBy", event.target.value)} /></label><label>Timesheet / Period Ending<input maxLength="120" value={fields.timesheetPeriodEnding} onChange={(event) => change("timesheetPeriodEnding", event.target.value)} placeholder="Timesheet or period ending" /></label></>}</>}<label>Debit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.debit} onChange={(event) => changeAmount("debit", event.target.value)} placeholder="Expense amount" /></label><label>Credit (AUD)<input type="number" inputMode="decimal" min="0.01" max="999999999" step="0.01" value={fields.credit} onChange={(event) => changeAmount("credit", event.target.value)} placeholder="Payment amount" /></label><div className="amount-side-hint wide"><Icon name="info" />Enter an amount in either Debit or Credit. Filling one clears the other; Debit records an EXPENSE and Credit records a PAYMENT.</div>{!subcontractor && <label className="wide">Description<input maxLength="200" value={fields.description} onChange={(event) => change("description", event.target.value)} placeholder={category === "indirect" ? "Invoice details or notes" : "Short transaction description"} /></label>}<div className="invoice-upload-field wide"><label>Invoice image <span className="optional-tag">Optional</span><input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={uploadInvoice} disabled={uploadingInvoice} /></label><p className="field-hint">JPG, PNG, or WebP · up to 10 MB</p>{fields.invoicePublicId && <div className="invoice-current"><span>{fields.invoiceFileName || "Invoice image attached"}</span><button type="button" className="text-button" onClick={removeInvoice} disabled={uploadingInvoice}>Remove</button></div>}{uploadingInvoice && <span className="field-hint">Uploading invoice image…</span>}{invoiceError && <div className="form-error">{invoiceError}</div>}</div></div>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Removed entries stay in the audit history</span><button type="button" className="secondary-button" onClick={onClose} disabled={uploadingInvoice}>Cancel</button><button className="primary-button" disabled={busy || uploadingInvoice}>{busy ? "Saving…" : entry ? "Save changes" : "Add entry"}</button></div></form></section></div>;
 }
 
-function SupplierModal({ category, onClose, onSave }) {
-  const [name, setName] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
+function SupplierModal({ category, suppliers = [], onClose, onSave, onArchive }) {
+  const [name, setName] = useState(""); const [busy, setBusy] = useState(false); const [busyName, setBusyName] = useState(""); const [error, setError] = useState("");
   const itemLabel = category === "indirect" ? "cost item" : category === "subcontractors" ? "subcontractor" : "supplier";
   async function submit(event) { event.preventDefault(); setBusy(true); setError(""); try { await onSave(name); onClose(); } catch (problem) { setError(errorMessage(problem)); } finally { setBusy(false); } }
-  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card small-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "Cost Item Directory" : category === "subcontractors" ? "Subcontractor Directory" : "Supplier Directory"}</span><h2>{titleCase(`Add ${itemLabel}`)}</h2><p>Add a {itemLabel} to this ledger list.</p></div><button className="close-button" onClick={onClose} aria-label="Close">×</button></div><form onSubmit={submit}><label>{category === "indirect" ? "Cost item name" : category === "subcontractors" ? "Subcontractor name" : "Supplier name"}<input autoFocus required maxLength="100" value={name} onChange={(event) => setName(event.target.value)} placeholder={`Enter ${itemLabel} name`} /></label>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Records cannot be deleted</span><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : `Add ${itemLabel}`}</button></div></form></section></div>;
+  async function archive(supplier) {
+    setBusyName(supplier.name); setError("");
+    try { await onArchive(supplier.name); }
+    catch (problem) { setError(errorMessage(problem)); }
+    finally { setBusyName(""); }
+  }
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !busy && !busyName && onClose()}><section className="modal-card small-modal supplier-directory-modal"><div className="modal-heading"><div><span className="eyebrow dark">{category === "indirect" ? "Cost Item Directory" : category === "subcontractors" ? "Subcontractor Directory" : "Supplier Directory"}</span><h2>{titleCase(`${itemLabel} Directory`)}</h2><p>Remove an item from future entry and import lists while keeping its past transactions.</p></div><button className="close-button" onClick={onClose} aria-label="Close" disabled={busy || Boolean(busyName)}>×</button></div>
+    <div className="supplier-directory-list">{suppliers.length ? suppliers.map((supplier) => <div className="supplier-directory-row" key={supplier.name}><span>{supplier.name}{supplier.custom ? <small>Custom</small> : null}</span><button type="button" className="edit-button delete-button" onClick={() => archive(supplier)} aria-label={`Remove ${supplier.name}`} disabled={busy || Boolean(busyName)}>{busyName === supplier.name ? "…" : <Icon name="trash" />}</button></div>) : <div className="admin-empty">No active {itemLabel}s in this directory.</div>}</div>
+    <form onSubmit={submit}><label>{category === "indirect" ? "Cost item name" : category === "subcontractors" ? "Subcontractor name" : "Supplier name"}<input required maxLength="100" value={name} onChange={(event) => setName(event.target.value)} placeholder={`Enter ${itemLabel} name`} /></label>{error && <div className="form-error modal-error">{error}</div>}<div className="modal-actions"><span className="modal-note"><Icon name="lock" />Past transaction history is retained</span><button type="button" className="secondary-button" onClick={onClose} disabled={busy || Boolean(busyName)}>Close</button><button className="primary-button" disabled={busy || Boolean(busyName)}><Icon name="plus" />{busy ? "Saving…" : `Add ${itemLabel}`}</button></div></form>
+  </section></div>;
 }
 
 function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }) {

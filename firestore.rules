@@ -84,17 +84,28 @@ service cloud.firestore {
     }
     function validTaxEmployee(data) {
       return data.keys().hasOnly([
-          'name', 'createdBy', 'createdByEmail', 'createdAt', 'updatedBy',
+          'name', 'active', 'createdBy', 'createdByEmail', 'createdAt', 'updatedBy',
           'updatedByEmail', 'updatedAt', 'auditEventId'
         ])
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
-        && data.createdBy == request.auth.uid
-        && data.createdByEmail == request.auth.token.email
+        && data.get('active', true) in [true, false]
+        && data.createdBy is string
+        && data.createdByEmail is string
         && data.createdAt is timestamp
         && data.updatedBy == request.auth.uid
         && data.updatedByEmail == request.auth.token.email
         && data.updatedAt is timestamp
         && data.auditEventId is string;
+    }
+    function isDefaultTaxEmployee(employeeId) {
+      return employeeId in [
+        'default_farhan_shahid', 'default_shafia_farhan', 'default_anique_mansab',
+        'default_faraz_ali_khan', 'default_saqib_hussain', 'default_furqan_munir',
+        'default_ayaz_bukhari', 'default_charlie_tamanui', 'default_sikander_khan',
+        'default_mikayla_watson', 'default_sington_cao', 'default_yasir_mehmood',
+        'default_keelan_tamanui', 'default_micheal_speelman', 'default_imran_hanslo',
+        'default_omer_yasin'
+      ];
     }
     function validTaxPeriod(data) {
       return data.keys().hasOnly([
@@ -202,7 +213,7 @@ service cloud.firestore {
           'category', 'name', 'isCustom', 'createdBy', 'createdByEmail', 'updatedBy',
           'updatedByEmail', 'auditEventId', 'createdAt', 'updatedAt'
         ])
-        && request.resource.data.category in ['frequent', 'occasional', 'subcontractors']
+        && request.resource.data.category in ['frequent', 'occasional', 'indirect', 'subcontractors']
         && request.resource.data.name is string && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 100
         && request.resource.data.isCustom == true
@@ -210,6 +221,27 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.updatedByEmail == request.auth.token.email
         && auditMatches(request.resource.data.auditEventId, 'suppliers', supplierId, 'create', null, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /supplierArchives/{archiveId} {
+      allow read: if canReadFinance();
+      allow create: if canEditFinance()
+        && request.resource.data.keys().hasOnly([
+          'category', 'name', 'createdBy', 'createdByEmail', 'createdAt',
+          'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && request.resource.data.category in ['frequent', 'occasional', 'indirect', 'subcontractors']
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByEmail == request.auth.token.email
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedByEmail == request.auth.token.email
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.auditEventId is string
+        && auditMatches(request.resource.data.auditEventId, 'supplierArchives', archiveId, 'archive', null, request.resource.data);
       allow update, delete: if false;
     }
 
@@ -238,8 +270,24 @@ service cloud.firestore {
     match /taxEmployees/{employeeId} {
       allow read: if canReadTax();
       allow create: if canEditFinance() && validTaxEmployee(request.resource.data)
-        && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'create', null, request.resource.data);
-      allow update, delete: if false;
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByEmail == request.auth.token.email
+        && ((request.resource.data.get('active', true) == true
+            && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'create', null, request.resource.data))
+          || (request.resource.data.active == false && isDefaultTaxEmployee(employeeId)
+            && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'archive', null, request.resource.data)));
+      allow update: if canEditFinance() && validTaxEmployee(request.resource.data)
+        && resource.data.get('active', true) == true
+        && request.resource.data.active == false
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdByEmail == resource.data.createdByEmail
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'active', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'archive', resource.data, request.resource.data);
+      allow delete: if false;
     }
 
     match /taxPeriods/{periodId} {
@@ -268,6 +316,11 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/suppliers/$(request.resource.data.documentId)).data.auditEventId == auditId
           && getAfter(/databases/$(database)/documents/suppliers/$(request.resource.data.documentId)).data == request.resource.data.after
           && request.resource.data.action == 'create' && canEditFinance())
+        || (request.resource.data.collection == 'supplierArchives'
+          && existsAfter(/databases/$(database)/documents/supplierArchives/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/supplierArchives/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/supplierArchives/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action == 'archive' && canEditFinance())
         || (request.resource.data.collection == 'periods'
           && existsAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId))
           && getAfter(/databases/$(database)/documents/periods/$(request.resource.data.documentId)).data.auditEventId == auditId
@@ -277,7 +330,7 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId))
           && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data.auditEventId == auditId
           && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data == request.resource.data.after
-          && request.resource.data.action == 'create' && canEditFinance())
+          && request.resource.data.action in ['create', 'archive'] && canEditFinance())
         || (request.resource.data.collection == 'taxPeriods'
           && existsAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId))
           && getAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId)).data.auditEventId == auditId

@@ -266,6 +266,7 @@ table { border-collapse: collapse; }
 .audit-panel-heading { flex-wrap: wrap; }
 .audit-user-filter { display: flex; align-items: center; gap: 8px; color: #738582; font-size: 10px; font-weight: 600; }
 .audit-user-filter select, .tax-year-picker select { height: 36px; min-width: 190px; padding: 0 10px; border: 1px solid #dde7e4; border-radius: 7px; color: #345052; background: #fff; font-size: 10px; }
+.audit-load-more { display: flex; justify-content: center; padding: 14px; border-top: 1px solid #edf1ef; }
 .taxes-page-heading { align-items: flex-end; }
 .tax-year-picker label { display: flex; flex-direction: column; gap: 6px; color: #738582; font-size: 10px; font-weight: 600; }
 .tax-year-picker select { min-width: 150px; }
@@ -277,10 +278,21 @@ table { border-collapse: collapse; }
 .tax-summary-table tbody th { color: #39575a; font-weight: 600; }
 .tax-summary-table .tax-total-row th, .tax-summary-table .tax-total-row td { border-top: 1px solid #dce8e3; color: #28494a; background: #f3f8f5; font-weight: 700; }
 .tax-register-heading { flex-wrap: wrap; }
-.tax-employee-form { display: flex; align-items: end; gap: 9px; margin: 0 20px 16px; padding: 13px; border: 1px solid #e6eeeb; border-radius: 8px; background: #fbfcfb; }
+.tax-employee-management { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 20px 16px; }
+.tax-employee-form { display: flex; align-items: end; gap: 9px; margin: 0; padding: 13px; border: 1px solid #e6eeeb; border-radius: 8px; background: #fbfcfb; }
 .tax-employee-form label { display: flex; flex-direction: column; gap: 6px; min-width: min(250px, 100%); color: #526a6b; font-size: 10px; font-weight: 600; }
-.tax-employee-form input { height: 36px; padding: 0 10px; border: 1px solid #dde7e4; border-radius: 7px; color: #345052; background: #fff; font-size: 10px; }
+.tax-employee-form input, .tax-employee-form select { height: 36px; padding: 0 10px; border: 1px solid #dde7e4; border-radius: 7px; color: #345052; background: #fff; font-size: 10px; }
 .tax-employee-form .form-error { align-self: center; }
+.tax-employee-management .tax-employee-error { width: 100%; }
+.tax-archived-employee { opacity: .72; }
+.supplier-directory-modal { width: min(100%, 640px); }
+.supplier-directory-list { max-height: min(42vh, 390px); overflow: auto; margin: 0 0 15px; border: 1px solid #e6eeeb; border-radius: 8px; }
+.supplier-directory-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 5px 10px 5px 13px; border-bottom: 1px solid #edf1ef; color: #355456; font-size: 10px; }
+.supplier-directory-row:last-child { border-bottom: 0; }
+.supplier-directory-row span { display: flex; align-items: center; gap: 8px; }
+.supplier-directory-row small { color: #839591; font-size: 8px; }
+.tax-import-modal { width: min(100%, 900px); }
+.tax-import-errors { display: grid; gap: 4px; max-height: 125px; overflow: auto; padding: 9px 11px; border: 1px solid #f0d5cf; border-radius: 7px; color: #954a3e; background: #fff7f5; font-size: 9px; }
 .tax-table-wrap { max-height: 72vh; border-top: 1px solid #edf1ef; }
 .tax-payroll-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
 .tax-payroll-table th, .tax-payroll-table td { min-width: 96px; padding: 9px 10px; border-right: 1px solid #edf1ef; border-bottom: 1px solid #edf1ef; color: #526567; font-size: 9px; text-align: right; white-space: nowrap; }
@@ -306,7 +318,10 @@ table { border-collapse: collapse; }
 .tax-entry-form-table input { width: 112px; height: 34px; padding: 0 8px; border: 1px solid #dde7e4; border-radius: 6px; color: #345052; background: #fff; font-size: 10px; text-align: right; }
 html[data-theme="dark"] .audit-user-filter select, html[data-theme="dark"] .tax-year-picker select,
 html[data-theme="dark"] .tax-employee-form input, html[data-theme="dark"] .tax-entry-form-table input { border-color: #34484a; color: #dce7e4; background: #17272b; }
+html[data-theme="dark"] .tax-employee-form select { border-color: #34484a; color: #dce7e4; background: #17272b; }
 html[data-theme="dark"] .tax-employee-form { border-color: #2c4043; background: #17272b; }
+html[data-theme="dark"] .supplier-directory-list, html[data-theme="dark"] .supplier-directory-row { border-color: #34484a; color: #dce7e4; background: #17272b; }
+html[data-theme="dark"] .tax-import-errors { border-color: #60443e; color: #f0b1a6; background: #382c2a; }
 html[data-theme="dark"] .tax-summary-table th, html[data-theme="dark"] .tax-summary-table td,
 html[data-theme="dark"] .tax-payroll-table th, html[data-theme="dark"] .tax-payroll-table td,
 html[data-theme="dark"] .tax-entry-form-table th, html[data-theme="dark"] .tax-entry-form-table td { border-color: #2a3b3f; color: #c0d0cc; }
@@ -319,7 +334,8 @@ html[data-theme="dark"] .tax-payroll-table .tax-total-cell { color: #d8e4e0; bac
 html[data-theme="dark"] .tax-summary-table tbody th, html[data-theme="dark"] .tax-entry-form-table tbody th { color: #deebe7; }
 @media (max-width: 620px) {
   .taxes-page-heading { align-items: stretch; flex-direction: column; }
-  .tax-employee-form { align-items: stretch; flex-wrap: wrap; margin: 0 14px 14px; }
+  .tax-employee-management { margin: 0 14px 14px; }
+  .tax-employee-form { align-items: stretch; flex-wrap: wrap; width: 100%; }
   .tax-employee-form label { min-width: 100%; }
   .tax-period-fields { grid-template-columns: minmax(0, 1fr); }
   .audit-user-filter { width: 100%; justify-content: space-between; }
