@@ -150,6 +150,15 @@ function normalizedReference(value) { return normalized(value).replace(/[\s-]/g,
 function isLikelyDuplicate(left, right) {
   if (left.category !== right.category || normalized(left.supplier) !== normalized(right.supplier) || left.type !== right.type) return false;
   const reference = normalizedReference(left.ref);
+  if (left.category === "subcontractors") {
+    return Boolean(reference && reference === normalizedReference(right.ref)
+      && left.date === right.date
+      && normalized(left.projectCode) === normalized(right.projectCode)
+      && normalized(left.approvedBy) === normalized(right.approvedBy)
+      && normalized(left.timesheetPeriodEnding) === normalized(right.timesheetPeriodEnding)
+      && Number(left.debit || 0) === Number(right.debit || 0)
+      && Number(left.credit || 0) === Number(right.credit || 0));
+  }
   return Boolean(reference && reference === normalizedReference(right.ref));
 }
 function findDuplicate(entries, candidate, ignoredId = "") {
@@ -388,9 +397,26 @@ export default function App() {
       poNumber: row.poNumber || "", description: row.description || "",
       costGroup: category === "indirect" ? (INDIRECT_ACCOUNTS.find((item) => item.account === supplier)?.group || "Custom costs") : "" }));
     const lockedIds = new Set(periods.filter((period) => period.locked).map((period) => period.id));
-    const lockedRow = staged.find((row) => lockedIds.has(row.date ? row.date.slice(0, 7) : "undated"));
-    if (lockedRow) throw new Error(`The import includes ${lockedRow.date ? formatDate(lockedRow.date) : "an undated entry"} in a locked period. Unlock that period before importing.`);
-    if (category !== "indirect") {
+    let rowsToImport = staged;
+    let skippedDuplicates = 0;
+    if (category === "subcontractors") {
+      const currentSupplierRows = await getDocsFromServer(query(collection(db, "entries"),
+        where("category", "==", category), where("supplier", "==", supplier)));
+      const existing = currentSupplierRows.docs.map((item) => ({ id: item.id, ...item.data() })).filter((item) => item.deleted !== true);
+      const seen = [];
+      rowsToImport = staged.filter((row) => {
+        if (findDuplicate(existing, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
+          skippedDuplicates += 1;
+          return false;
+        }
+        seen.push(row);
+        return true;
+      });
+      if (!rowsToImport.length) {
+        setNotice(`No new entries imported for ${supplier}. ${skippedDuplicates} duplicate ${skippedDuplicates === 1 ? "entry was" : "entries were"} skipped.`);
+        return;
+      }
+    } else if (category !== "indirect") {
       const seen = [];
       for (const row of staged) {
         if (findDuplicate(entries, row) || seen.some((prior) => isLikelyDuplicate(prior, row))) {
@@ -407,10 +433,12 @@ export default function App() {
         }
       }
     }
+    const lockedRow = rowsToImport.find((row) => lockedIds.has(row.date ? row.date.slice(0, 7) : "undated"));
+    if (lockedRow) throw new Error(`The import includes ${lockedRow.date ? formatDate(lockedRow.date) : "an undated entry"} in a locked period. Unlock that period before importing.`);
     const actorEmail = user.email || "";
-    for (let start = 0; start < staged.length; start += 4) {
+    for (let start = 0; start < rowsToImport.length; start += 4) {
       const batch = writeBatch(db);
-      for (const row of staged.slice(start, start + 4)) {
+      for (const row of rowsToImport.slice(start, start + 4)) {
         const entryRef = doc(collection(db, "entries"));
         const auditRef = doc(collection(db, "auditLogs"));
         const after = {
@@ -424,7 +452,7 @@ export default function App() {
       }
       await batch.commit();
     }
-    setNotice(`${rows.length} ${rows.length === 1 ? "entry" : "entries"} imported for ${supplier}.`);
+    setNotice(`${rowsToImport.length} ${rowsToImport.length === 1 ? "entry" : "entries"} imported for ${supplier}.${skippedDuplicates ? ` ${skippedDuplicates} duplicate ${skippedDuplicates === 1 ? "entry was" : "entries were"} skipped.` : ""}`);
   }
   async function deleteEntry(entry) {
     const label = entry.ref || formatDate(entry.date);
@@ -1715,7 +1743,7 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
   const [fileName, setFileName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const parsed = useMemo(() => parseLedgerText(text, { allowUndated: category === "indirect", subcontractor: category === "subcontractors" }), [text, category]);
+  const parsed = useMemo(() => parseLedgerText(text, { allowUndated: category === "indirect" }), [text, category]);
   const debitTotal = parsed.rows.reduce((sum, row) => sum + row.debit, 0);
   const creditTotal = parsed.rows.reduce((sum, row) => sum + row.credit, 0);
   const netTotal = creditTotal - debitTotal;
@@ -1780,7 +1808,8 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
             <div><strong>{CURRENCY.format(creditTotal)}</strong><span>credits</span></div>
             <div><strong>{formatAmount(netTotal)}</strong><span>net balance</span></div>
           </div>
-          <p className="import-note">{category === "indirect" ? "Repeated REF values and identical lines are allowed for verified statements. Import each statement once; uploading it again adds another copy." : "Duplicate check uses REF for the selected supplier and transaction type. Project Code and PO # may repeat."} Source BALANCE is for review; saved balances are recalculated.</p>
+          <p className="import-note">{category === "indirect" ? "Repeated REF values and identical lines are allowed for verified statements. Import each statement once; uploading it again adds another copy." : category === "subcontractors" ? "Repeated invoice refs are allowed for different dates, projects, approvers, periods, or amounts. Exact matches already on file will be skipped." : "Duplicate check uses REF for the selected supplier and transaction type. Project Code and PO # may repeat."} Source BALANCE is for review; saved balances are recalculated.</p>
+          {parsed.splitRows > 0 && <p className="import-note">{parsed.splitRows} source row(s) contain both DEBIT and CREDIT amounts; each will be split into separate expense and payment entries.</p>}
           {parsed.undated > 0 && <p className="import-note">{parsed.undated} indirect transaction(s) have no DATE. They will be saved in the Undated period and will not be included in dated monthly or yearly totals.</p>}
           {parsed.convertedPayments > 0 && <p className="import-note">{parsed.convertedPayments} negative DEBIT value(s) will be recorded as positive PAYMENT credits so the balance remains equivalent.</p>}
           {parsed.convertedExpenses > 0 && <p className="import-note">{parsed.convertedExpenses} negative CREDIT value(s) will be recorded as positive EXPENSE debits so the balance remains equivalent.</p>}
@@ -1795,8 +1824,8 @@ function ImportModal({ category, suppliers, defaultSupplier, onClose, onImport }
   </div>;
 }
 
-function parseLedgerText(text, { allowUndated = false, subcontractor = false } = {}) {
-  const empty = { rows: [], skippedZero: 0, undated: 0, convertedPayments: 0, convertedExpenses: 0, reclassifiedRows: 0, errors: [] };
+function parseLedgerText(text, { allowUndated = false } = {}) {
+  const empty = { rows: [], skippedZero: 0, undated: 0, convertedPayments: 0, convertedExpenses: 0, reclassifiedRows: 0, splitRows: 0, errors: [] };
   if (!text.trim()) return empty;
   const firstLine = text.split(/\r?\n/).find((line) => line.trim()) || "";
   const delimiter = firstLine.includes("\t") ? "\t" : firstLine.includes("|") ? "|" : ",";
@@ -1816,13 +1845,10 @@ function parseLedgerText(text, { allowUndated = false, subcontractor = false } =
   const refColumn = column("REF", "REFERENCE", "INVREF", "INVOICEREF");
   const projectColumn = column("PROJECTCODE");
   const poColumn = column("PO", "PONUMBER");
-  const approvedByColumn = column("APPROVEDBY", "APPROVER");
-  const timesheetPeriodEndingColumn = column("TIMESHEETPERIODENDING", "TIMESHEET", "PERIODENDING", "TIMESHEETPERIOD");
+  const approvedByColumn = column("APPROVEDBY", "APPROVED", "APPROVER");
+  const timesheetPeriodEndingColumn = column("TIMESHEETPERIODENDING", "TIMESHEETPERIODEND", "PERIODENDING", "PERIODEND", "TIMESHEET", "TIMESHEETPERIOD");
   const descriptionColumn = column("DESCRIPTION");
   const balanceColumn = column("BALANCE", "RUNNINGBALANCE");
-  if (subcontractor && [projectColumn, approvedByColumn, timesheetPeriodEndingColumn].some((index) => index < 0)) {
-    return { ...empty, errors: ["Subcontractor imports require PROJECT CODE, APPROVED BY, and TIMESHEET / PERIOD ENDING columns."] };
-  }
   const result = { ...empty };
   const cell = (cells, index) => index < 0 ? "" : (cells[index] || "").trim();
   for (let rowIndex = headerRow + 1; rowIndex < table.length; rowIndex += 1) {
@@ -1849,18 +1875,19 @@ function parseLedgerText(text, { allowUndated = false, subcontractor = false } =
       if (!["EXPENSE", "PAYMENT"].includes(typeText)) throw new Error(`Unsupported type “${typeText}”.`);
       const debitValue = parseLedgerMoney(debitText);
       const creditValue = parseLedgerMoney(creditText);
-      if (debitValue !== 0 && creditValue !== 0) throw new Error("Enter an amount in DEBIT or CREDIT, not both.");
-      if (debitValue === 0 && creditValue === 0) { result.skippedZero += 1; continue; }
-      const actualType = debitValue > 0 || creditValue < 0 ? "EXPENSE" : "PAYMENT";
-      const debit = actualType === "EXPENSE" ? Math.abs(debitValue || creditValue) : 0;
-      const credit = actualType === "PAYMENT" ? Math.abs(creditValue || debitValue) : 0;
-      if (debitValue < 0) result.convertedPayments += 1;
-      if (creditValue < 0) result.convertedExpenses += 1;
-      if (actualType !== typeText) result.reclassifiedRows += 1;
-      const amount = actualType === "EXPENSE" ? debit : credit;
-      if (amount > 999999999) throw new Error("Amount exceeds the supported limit.");
-      result.rows.push({ date, type: actualType, ref, projectCode, poNumber, approvedBy, timesheetPeriodEnding, description, debit, credit, sourceBalance });
-      if (!date) result.undated += 1;
+      if (debitValue !== 0 && creditValue !== 0) result.splitRows += 1;
+      const transactions = [];
+      if (debitValue > 0) transactions.push({ type: "EXPENSE", debit: debitValue, credit: 0 });
+      if (debitValue < 0) { transactions.push({ type: "PAYMENT", debit: 0, credit: Math.abs(debitValue) }); result.convertedPayments += 1; }
+      if (creditValue > 0) transactions.push({ type: "PAYMENT", debit: 0, credit: creditValue });
+      if (creditValue < 0) { transactions.push({ type: "EXPENSE", debit: Math.abs(creditValue), credit: 0 }); result.convertedExpenses += 1; }
+      if (!transactions.length) { result.skippedZero += 1; continue; }
+      for (const transaction of transactions) {
+        if (transaction.debit > 999999999 || transaction.credit > 999999999) throw new Error("Amount exceeds the supported limit.");
+        if (transaction.type !== typeText) result.reclassifiedRows += 1;
+        result.rows.push({ date, ...transaction, ref, projectCode, poNumber, approvedBy, timesheetPeriodEnding, description, sourceBalance });
+        if (!date) result.undated += 1;
+      }
     } catch (problem) {
       result.errors.push(`Row ${lineNumber}: ${problem.message}`);
     }
