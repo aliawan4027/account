@@ -1,0 +1,129 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function payrollUser() {
+      return signedIn() && request.auth.token.email in [
+        'faraz@preciseway.com.au',
+        'shahid@preciseway.com.au',
+        'ayaz@preciseway.com.au',
+        'farhan@preciseway.com.au',
+        'ifrah@preciseway.com.au'
+      ];
+    }
+    function auditMatches(id, collectionName, documentId, action, beforeData, afterData) {
+      let auditPath = /databases/$(database)/documents/taxAuditLogs/$(id);
+      return existsAfter(auditPath)
+        && getAfter(auditPath).data.collection == collectionName
+        && getAfter(auditPath).data.documentId == documentId
+        && getAfter(auditPath).data.action == action
+        && getAfter(auditPath).data.actorUid == request.auth.uid
+        && getAfter(auditPath).data.before == beforeData
+        && getAfter(auditPath).data.after == afterData;
+    }
+    function validTaxEmployee(data) {
+      return data.keys().hasOnly([
+          'name', 'active', 'createdBy', 'createdByEmail', 'createdAt', 'updatedBy',
+          'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.get('active', true) in [true, false]
+        && data.createdBy is string
+        && data.createdByEmail is string
+        && data.createdAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.updatedByEmail == request.auth.token.email
+        && data.updatedAt is timestamp
+        && data.auditEventId is string;
+    }
+    function defaultTaxEmployee(employeeId) {
+      return employeeId in [
+        'default_farhan_shahid', 'default_shafia_farhan', 'default_anique_mansab',
+        'default_faraz_ali_khan', 'default_saqib_hussain', 'default_furqan_munir',
+        'default_ayaz_bukhari', 'default_charlie_tamanui', 'default_sikander_khan',
+        'default_mikayla_watson', 'default_sington_cao', 'default_yasir_mehmood',
+        'default_keelan_tamanui', 'default_micheal_speelman', 'default_imran_hanslo',
+        'default_omer_yasin'
+      ];
+    }
+    function validTaxPeriod(data) {
+      return data.keys().hasOnly([
+          'financialYear', 'month', 'payPeriod', 'employees', 'createdBy',
+          'createdByEmail', 'createdAt', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && data.financialYear is string && data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.month is string && data.month.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && data.payPeriod is string && data.payPeriod.size() > 0 && data.payPeriod.size() <= 120
+        && data.employees is map
+        && data.createdBy is string && data.createdByEmail is string
+        && data.createdAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.updatedByEmail == request.auth.token.email
+        && data.updatedAt is timestamp
+        && data.auditEventId is string;
+    }
+    function validTaxAudit(data) {
+      return data.keys().hasOnly([
+          'collection', 'documentId', 'action', 'actorUid', 'actorEmail',
+          'before', 'after', 'occurredAt'
+        ])
+        && data.actorUid == request.auth.uid
+        && data.actorEmail == request.auth.token.email
+        && data.occurredAt is timestamp;
+    }
+
+    match /taxEmployees/{employeeId} {
+      allow read: if payrollUser();
+      allow create: if payrollUser() && validTaxEmployee(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByEmail == request.auth.token.email
+        && ((request.resource.data.get('active', true) == true
+            && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'create', null, request.resource.data))
+          || (request.resource.data.active == false && defaultTaxEmployee(employeeId)
+            && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'archive', null, request.resource.data)));
+      allow update: if payrollUser() && validTaxEmployee(request.resource.data)
+        && resource.data.get('active', true) == true
+        && request.resource.data.active == false
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdByEmail == resource.data.createdByEmail
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'active', 'updatedBy', 'updatedByEmail', 'updatedAt', 'auditEventId'
+        ])
+        && auditMatches(request.resource.data.auditEventId, 'taxEmployees', employeeId, 'archive', resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    match /taxPeriods/{periodId} {
+      allow read: if payrollUser();
+      allow create: if payrollUser() && validTaxPeriod(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByEmail == request.auth.token.email
+        && auditMatches(request.resource.data.auditEventId, 'taxPeriods', periodId, 'create', null, request.resource.data);
+      allow update: if payrollUser() && validTaxPeriod(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdByEmail == resource.data.createdByEmail
+        && request.resource.data.createdAt == resource.data.createdAt
+        && auditMatches(request.resource.data.auditEventId, 'taxPeriods', periodId, 'update', resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    match /taxAuditLogs/{auditId} {
+      allow read: if payrollUser();
+      allow create: if payrollUser() && validTaxAudit(request.resource.data) && (
+        (request.resource.data.collection == 'taxEmployees'
+          && existsAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/taxEmployees/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['create', 'archive'])
+        || (request.resource.data.collection == 'taxPeriods'
+          && existsAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId))
+          && getAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId)).data.auditEventId == auditId
+          && getAfter(/databases/$(database)/documents/taxPeriods/$(request.resource.data.documentId)).data == request.resource.data.after
+          && request.resource.data.action in ['create', 'update'])
+      );
+      allow update, delete: if false;
+    }
+  }
+}

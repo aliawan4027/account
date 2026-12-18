@@ -10,12 +10,12 @@ import {
   updatePassword,
   browserSessionPersistence,
 } from "firebase/auth";
-import { auth, createAuthLogin } from "./firebase.js";
+import { auth, connectPayrollAuth, createAuthLogin, PAYROLL_DB2_EMAILS, payrollAuth } from "./firebase.js";
 import {
   collection, doc, getDoc, getDocs, onSnapshot, orderBy, query,
   getDocsFromServer, limit, runTransaction, serverTimestamp, startAfter, where, writeBatch,
 } from "firebase/firestore";
-import { db } from "./firestore.js";
+import { db, payrollDb } from "./firestore.js";
 
 const FREQUENT = [
   "BUNNINGS", "COMET TRANSPORT", "CONCEPT FASTENERS", "F&SONS / ATA TRANSPORT",
@@ -181,6 +181,7 @@ function duplicateMessage(entry) {
 }
 function errorMessage(error) {
   const code = error?.code || "";
+  if (code === "auth/operation-not-allowed") return "Email/Password sign-in is not enabled in the payroll Firebase project.";
   if (code === "permission-denied") return "Access was denied. Check your account role and Firestore rules.";
   if (code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")) {
     return "Email or password is incorrect.";
@@ -193,6 +194,8 @@ function errorMessage(error) {
 
 export default function App() {
   const [user, setUser] = useState(null);
+  const [payrollUser, setPayrollUser] = useState(null);
+  const [payrollAuthReady, setPayrollAuthReady] = useState(false);
   const [role, setRole] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -212,6 +215,9 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditCursor, setAuditCursor] = useState(null);
   const [auditHasMore, setAuditHasMore] = useState(false);
+  const [payrollAuditLogs, setPayrollAuditLogs] = useState([]);
+  const [payrollAuditCursor, setPayrollAuditCursor] = useState(null);
+  const [payrollAuditHasMore, setPayrollAuditHasMore] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState("");
   const [dataError, setDataError] = useState("");
@@ -221,6 +227,11 @@ export default function App() {
   const [showImportForm, setShowImportForm] = useState(false);
   const [payablesExpanded, setPayablesExpanded] = useState(true);
   const [receivablesExpanded, setReceivablesExpanded] = useState(false);
+
+  useEffect(() => onAuthStateChanged(payrollAuth, (nextUser) => {
+    setPayrollUser(nextUser);
+    setPayrollAuthReady(true);
+  }), []);
 
   useEffect(() => onAuthStateChanged(auth, async (nextUser) => {
     setUser(nextUser);
@@ -323,6 +334,7 @@ export default function App() {
     }
     if (AUDIT_ROLES.has(role) && view === "audit") {
       setAuditLogs([]); setAuditCursor(null); setAuditHasMore(false);
+      setPayrollAuditLogs([]); setPayrollAuditCursor(null); setPayrollAuditHasMore(false);
       stops.push(onSnapshot(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), limit(80)), (snapshot) => {
         const newest = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
         setAuditLogs((current) => {
@@ -333,38 +345,71 @@ export default function App() {
         setAuditCursor((current) => current || snapshot.docs.at(-1) || null);
         setAuditHasMore(snapshot.size === 80);
       }, (error) => setDataError(`Audit log: ${errorMessage(error)}`)));
+      if (payrollUser && payrollUser.email?.toLowerCase() === user?.email?.toLowerCase()) {
+        stops.push(onSnapshot(query(collection(payrollDb, "taxAuditLogs"), orderBy("occurredAt", "desc"), limit(80)), (snapshot) => {
+          const newest = snapshot.docs.map((item) => ({ id: `db2_${item.id}`, ...item.data() }));
+          setPayrollAuditLogs((current) => {
+            const merged = new Map(newest.map((item) => [item.id, item]));
+            current.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
+            return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
+          });
+          setPayrollAuditCursor((current) => current || snapshot.docs.at(-1) || null);
+          setPayrollAuditHasMore(snapshot.size === 80);
+        }, (error) => setDataError(`Payroll audit log: ${errorMessage(error)}`)));
+      }
     }
     return () => stops.forEach((stop) => stop());
-  }, [user, role, view]);
+  }, [user, payrollUser, role, view]);
 
   useEffect(() => {
-    if (!user || !TAX_ROLES.has(role) || !["taxes", "summary"].includes(view)) return undefined;
+    if (!payrollUser || payrollUser.email?.toLowerCase() !== user?.email?.toLowerCase() || !["taxes", "summary"].includes(view)) return undefined;
     const stops = [];
-    if (view === "taxes") stops.push(onSnapshot(collection(db, "taxEmployees"), (snapshot) => {
+    if (view === "taxes") stops.push(onSnapshot(collection(payrollDb, "taxEmployees"), (snapshot) => {
       setTaxEmployees(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
     }, (error) => setDataError(`Tax employee list: ${errorMessage(error)}`)));
-    const stopPeriods = onSnapshot(collection(db, "taxPeriods"), (snapshot) => {
+    const stopPeriods = onSnapshot(collection(payrollDb, "taxPeriods"), (snapshot) => {
       setTaxPeriods(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
     }, (error) => setDataError(`Tax payroll records: ${errorMessage(error)}`));
     stops.push(stopPeriods);
     return () => stops.forEach((stop) => stop());
-  }, [user, role, view]);
+  }, [user, payrollUser, role, view]);
 
   async function loadOlderAudit() {
-    if (!auditCursor || !auditHasMore || auditLoading) return;
+    const hasDb1 = Boolean(auditCursor && auditHasMore);
+    const hasDb2 = Boolean(payrollAuditCursor && payrollAuditHasMore && payrollUser);
+    if ((!hasDb1 && !hasDb2) || auditLoading) return;
     setAuditLoading(true);
     try {
-      const snapshot = await getDocs(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), startAfter(auditCursor), limit(80)));
-      const older = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-      setAuditLogs((current) => {
-        const merged = new Map(current.map((item) => [item.id, item]));
-        older.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
-        return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
-      });
-      if (snapshot.docs.length) setAuditCursor(snapshot.docs.at(-1));
-      setAuditHasMore(snapshot.size === 80);
+      const [db1Snapshot, db2Snapshot] = await Promise.all([
+        hasDb1 ? getDocs(query(collection(db, "auditLogs"), orderBy("occurredAt", "desc"), startAfter(auditCursor), limit(80))) : Promise.resolve(null),
+        hasDb2 ? getDocs(query(collection(payrollDb, "taxAuditLogs"), orderBy("occurredAt", "desc"), startAfter(payrollAuditCursor), limit(80))) : Promise.resolve(null),
+      ]);
+      if (db1Snapshot) {
+        const older = db1Snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+        setAuditLogs((current) => {
+          const merged = new Map(current.map((item) => [item.id, item]));
+          older.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
+          return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
+        });
+        if (db1Snapshot.docs.length) setAuditCursor(db1Snapshot.docs.at(-1));
+        setAuditHasMore(db1Snapshot.size === 80);
+      }
+      if (db2Snapshot) {
+        const older = db2Snapshot.docs.map((item) => ({ id: `db2_${item.id}`, ...item.data() }));
+        setPayrollAuditLogs((current) => {
+          const merged = new Map(current.map((item) => [item.id, item]));
+          older.forEach((item) => { if (!merged.has(item.id)) merged.set(item.id, item); });
+          return [...merged.values()].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0));
+        });
+        if (db2Snapshot.docs.length) setPayrollAuditCursor(db2Snapshot.docs.at(-1));
+        setPayrollAuditHasMore(db2Snapshot.size === 80);
+      }
     } catch (error) { setDataError(`Could not load older audit history: ${errorMessage(error)}`); }
     finally { setAuditLoading(false); }
+  }
+
+  async function signOutEverywhere() {
+    await Promise.allSettled([signOut(auth), signOut(payrollAuth)]);
   }
 
   const canEdit = EDIT_ROLES.has(role);
@@ -372,7 +417,9 @@ export default function App() {
   const canManagePeriods = PERIOD_ROLES.has(role);
   const canUseSettings = SETTINGS_ROLES.has(role);
   const canExport = EXPORT_ROLES.has(role);
-  const canViewTaxes = TAX_ROLES.has(role);
+  const hasPayrollAccess = PAYROLL_DB2_EMAILS.includes((user?.email || "").toLowerCase());
+  const canViewTaxes = hasPayrollAccess;
+  const canEditTaxes = hasPayrollAccess;
   const standardSuppliers = category === "frequent" ? FREQUENT : category === "occasional" ? OCCASIONAL : category === "indirect" ? INDIRECT_ACCOUNTS.map((item) => item.account) : category === "subcontractors" ? SUBCONTRACTORS : [];
   const allSuppliers = useMemo(() => [...new Set([
     ...standardSuppliers.filter((name) => !supplierArchives.some((item) => item.category === category && item.name.toLowerCase() === name.toLowerCase())),
@@ -754,6 +801,11 @@ export default function App() {
     if (String(newPassword || "").length < 6) throw new Error("Choose a password with at least 6 characters.");
     const credential = EmailAuthProvider.credential(user.email, currentPassword);
     await reauthenticateWithCredential(user, credential);
+    const payrollCredentialUser = payrollAuth.currentUser;
+    if (PAYROLL_DB2_EMAILS.includes(user.email.toLowerCase()) && payrollCredentialUser?.email?.toLowerCase() === user.email.toLowerCase()) {
+      await reauthenticateWithCredential(payrollCredentialUser, credential);
+      await updatePassword(payrollCredentialUser, newPassword);
+    }
     await updatePassword(user, newPassword);
     const auditRef = doc(collection(db, "auditLogs"));
     const batch = writeBatch(db);
@@ -769,10 +821,10 @@ export default function App() {
 
   if (!authReady) return <div className="loading-screen"><img src="/logo.jpg" alt="" /><span className="spinner" />Loading secure workspace</div>;
   if (!user) return <LoginScreen />;
-  if (profileError || !role) return <ProvisioningScreen message={profileError || "Loading account permissions…"} onSignOut={() => signOut(auth)} />;
-  if (role === "admin") return <AccountAdminWorkspace
+  if (profileError || !role) return <ProvisioningScreen message={profileError || "Loading account permissions…"} onSignOut={signOutEverywhere} />;
+  if (role === "admin" && !hasPayrollAccess) return <AccountAdminWorkspace
     user={user} users={managedUsers} requests={userChangeRequests} notice={notice} dataError={dataError}
-    onDismissNotice={() => setNotice("")} onSignOut={() => signOut(auth)}
+    onDismissNotice={() => setNotice("")} onSignOut={signOutEverywhere}
     onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange}
   />;
 
@@ -805,7 +857,7 @@ export default function App() {
         {canUseSettings && <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon name="settings" />Settings</button>}
         <div className="sidebar-bottom">
           <div className="security-note"><span className="security-icon"><Icon name="lock" /></span><div><strong>Protected workspace</strong><span>Firebase sign-in active</span></div></div>
-          <div className="account-chip"><div className="avatar">{(user.email || "U").slice(0, 1).toUpperCase()}</div><div className="account-copy"><strong>{user.email}</strong><span>{ROLE_LABELS[role]}</span></div><button className="icon-button logout-button" title="Sign out" onClick={() => signOut(auth)}><Icon name="logout" /></button></div>
+          <div className="account-chip"><div className="avatar">{(user.email || "U").slice(0, 1).toUpperCase()}</div><div className="account-copy"><strong>{user.email}</strong><span>{ROLE_LABELS[role]}</span></div><button className="icon-button logout-button" title="Sign out" onClick={signOutEverywhere}><Icon name="logout" /></button></div>
         </div>
       </aside>
 
@@ -818,8 +870,8 @@ export default function App() {
           {view === "summary" && <SummaryPage category={category} setCategory={setCategory} month={month} setMonth={setMonth} entries={entries} periods={periods} taxPeriods={taxPeriods} canViewTaxes={canViewTaxes} isMonthLocked={periods.some((period) => period.id === month && period.locked)} canManagePeriods={canManagePeriods} canExport={canExport} onExport={() => downloadExcelWorkbook(entries)} onTogglePeriodLock={toggleMonthLock} onToggleYearLock={toggleYearLock} />}
           {view === "settings" && canUseSettings && <SettingsPage user={user} entries={entries} canExport={canExport} colorMode={colorMode} setColorMode={setColorMode} colorScheme={colorScheme} setColorScheme={setColorScheme} onChangePassword={changeOwnPassword} />}
           {view === "administration" && canManageAccounts && <AccountAdministrationPage currentUid={user.uid} role={role} users={managedUsers} requests={userChangeRequests} onRequest={requestUserChange} onApprove={approveUserChange} onReject={rejectUserChange} onCreateLogin={provisionApprovedAccount} />}
-          {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={auditLogs} users={managedUsers} hasMore={auditHasMore} loading={auditLoading} onLoadOlder={loadOlderAudit} />}
-          {view === "taxes" && canViewTaxes && <TaxesPage user={user} canEdit={canEdit} employees={taxEmployees} taxPeriods={taxPeriods} onNotice={setNotice} />}
+          {view === "audit" && AUDIT_ROLES.has(role) && <AuditLogPage auditLogs={[...auditLogs, ...payrollAuditLogs].sort((a, b) => (b.occurredAt?.seconds || 0) - (a.occurredAt?.seconds || 0))} users={managedUsers} hasMore={auditHasMore || payrollAuditHasMore} loading={auditLoading} onLoadOlder={loadOlderAudit} />}
+          {view === "taxes" && canViewTaxes && payrollUser?.email?.toLowerCase() === user.email?.toLowerCase() && <TaxesPage user={payrollUser} canEdit={canEditTaxes} employees={taxEmployees} taxPeriods={taxPeriods} onNotice={setNotice} />}
           {WORK_IN_PROGRESS_PAGES[view] && view !== "taxes" && <WorkInProgressPage title={WORK_IN_PROGRESS_PAGES[view].title} />}
           {["frequent", "occasional", "indirect", "subcontractors"].includes(view) && (
             <LedgerPage
@@ -836,6 +888,7 @@ export default function App() {
       {editingEntry && <EntryModal category={category} entry={editingEntry} suppliers={editingEntry.id && !allSuppliers.includes(editingEntry.supplier) ? [...allSuppliers, editingEntry.supplier] : allSuppliers} selectedSupplier={allSuppliers.includes(selectedSupplier) ? selectedSupplier : ""} month={month} lockedMonths={periods.filter((period) => period.locked).map((period) => period.id)} user={user} onClose={() => setEditingEntry(null)} onSave={saveEntry} />}
       {showSupplierForm && <SupplierModal category={category} suppliers={supplierDirectory} onClose={() => setShowSupplierForm(false)} onSave={addSupplier} onArchive={archiveSupplier} />}
       {showImportForm && <ImportModal category={category} suppliers={allSuppliers} defaultSupplier={selectedSupplier} onClose={() => setShowImportForm(false)} onImport={importEntries} />}
+      {hasPayrollAccess && role && payrollAuthReady && payrollUser?.email?.toLowerCase() !== user.email?.toLowerCase() && <PayrollConnectDialog email={user.email} onConnect={(password) => connectPayrollAuth(user.email, password)} onResetPassword={() => sendPasswordResetEmail(payrollAuth, user.email)} onSignOut={signOutEverywhere} />}
     </div>
   );
 }
@@ -1270,7 +1323,6 @@ function parseTaxImportText(text, defaultFinancialYear, employees) {
       result.rowCount += 1;
     } catch (error) { result.errors.push(`Row ${line}: ${error.message}`); }
   });
-  if (result.rowCount > 500) result.errors.push("Payroll imports are limited to 500 employee-period rows at a time.");
   result.groups = [...groups.values()];
   return result;
 }
@@ -1314,11 +1366,11 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
     if (DEFAULT_TAX_EMPLOYEES.some((employee) => employee.name.toLowerCase() === name.toLowerCase()) || storedEmployees.some((employee) => employee.name?.trim().toLowerCase() === name.toLowerCase())) { setEmployeeError("That employee has already been listed, including employees removed from this year’s payroll."); return; }
     setEmployeeBusy(true);
     try {
-      const employeeRef = doc(collection(db, "taxEmployees"));
-      const auditRef = doc(collection(db, "auditLogs"));
+      const employeeRef = doc(collection(payrollDb, "taxEmployees"));
+      const auditRef = doc(collection(payrollDb, "taxAuditLogs"));
       const actorEmail = user.email || "";
       const after = { name, active: true, createdBy: user.uid, createdByEmail: actorEmail, createdAt: serverTimestamp(), updatedBy: user.uid, updatedByEmail: actorEmail, updatedAt: serverTimestamp(), auditEventId: auditRef.id };
-      const batch = writeBatch(db);
+      const batch = writeBatch(payrollDb);
       batch.set(employeeRef, after);
       batch.set(auditRef, { collection: "taxEmployees", documentId: employeeRef.id, action: "create", actorUid: user.uid, actorEmail, before: null, after, occurredAt: serverTimestamp() });
       await batch.commit();
@@ -1330,10 +1382,10 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
 
   async function saveTaxPeriod(values, priorPeriod) {
     const periodId = priorPeriod?.id || taxPeriodId(values.financialYear, values.month, values.payPeriod);
-    const periodRef = doc(db, "taxPeriods", periodId);
-    const auditRef = doc(collection(db, "auditLogs"));
+    const periodRef = doc(payrollDb, "taxPeriods", periodId);
+    const auditRef = doc(collection(payrollDb, "taxAuditLogs"));
     const actorEmail = user.email || "";
-    await runTransaction(db, async (transaction) => {
+    await runTransaction(payrollDb, async (transaction) => {
       const snapshot = await transaction.get(periodRef);
       if (!priorPeriod && snapshot.exists()) throw new Error("A pay period with this month and name already exists. Open it from the table to make changes.");
       if (priorPeriod && !snapshot.exists()) throw new Error("This pay period no longer exists. Refresh the page and try again.");
@@ -1357,11 +1409,11 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
     const employee = employees.find((item) => item.id === selectedEmployeeId);
     if (!employee || !window.confirm(`Remove ${employee.name} from future payroll entries? Existing pay periods will remain in the history.`)) return;
     setEmployeeError(""); setEmployeeBusy(true);
-    const employeeRef = doc(db, "taxEmployees", employee.id);
-    const auditRef = doc(collection(db, "auditLogs"));
+    const employeeRef = doc(payrollDb, "taxEmployees", employee.id);
+    const auditRef = doc(collection(payrollDb, "taxAuditLogs"));
     const actorEmail = user.email || "";
     try {
-      await runTransaction(db, async (transaction) => {
+      await runTransaction(payrollDb, async (transaction) => {
         const snapshot = await transaction.get(employeeRef);
         const before = snapshot.exists() ? snapshot.data() : null;
         if (before?.active === false) throw new Error("This employee was already removed. Refresh the page.");
@@ -1381,9 +1433,9 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
   async function importTaxPeriods(groups) {
     const actorEmail = user.email || "";
     for (const group of groups) {
-      const periodRef = doc(db, "taxPeriods", group.id);
-      const auditRef = doc(collection(db, "auditLogs"));
-      await runTransaction(db, async (transaction) => {
+      const periodRef = doc(payrollDb, "taxPeriods", group.id);
+      const auditRef = doc(collection(payrollDb, "taxAuditLogs"));
+      await runTransaction(payrollDb, async (transaction) => {
         const snapshot = await transaction.get(periodRef);
         const before = snapshot.exists() ? snapshot.data() : null;
         const after = {
@@ -1543,15 +1595,29 @@ function LoginScreen() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       await setPersistence(auth, browserSessionPersistence);
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-    }
-    catch (error) { setMessage(errorMessage(error)); }
+      const normalizedEmail = email.trim().toLowerCase();
+      await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      if (PAYROLL_DB2_EMAILS.includes(normalizedEmail)) {
+        // If DB2 has not yet been linked or has a different password, the app
+        // stays signed into DB1 and the secure connect dialog handles DB2.
+        await connectPayrollAuth(normalizedEmail, password).catch(() => {});
+      }
+    } catch (error) { setMessage(errorMessage(error)); }
     finally { setBusy(false); }
   }
   async function resetPassword() {
     if (!email.trim()) { setMessage("Enter your email above, then choose reset password."); return; }
     setBusy(true); setMessage("");
-    try { await sendPasswordResetEmail(auth, email.trim()); setMessage("If an account exists for that email, a reset link has been sent."); }
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+      await sendPasswordResetEmail(auth, normalizedEmail);
+      if (PAYROLL_DB2_EMAILS.includes(normalizedEmail)) {
+        await sendPasswordResetEmail(payrollAuth, normalizedEmail).catch((error) => {
+          if (error?.code !== "auth/user-not-found") throw error;
+        });
+        setMessage("If an account exists for that email, password reset link(s) have been sent. Set the same password for both sign-ins.");
+      } else setMessage("If an account exists for that email, a reset link has been sent.");
+    }
     catch (error) {
       setMessage(error?.code === "auth/user-not-found" || error?.code === "auth/invalid-email"
         ? "If an account exists for that email, a reset link has been sent."
@@ -1565,6 +1631,36 @@ function LoginScreen() {
       <form onSubmit={login} className="login-form"><label>Email address<input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" /></label>{message && <div className={message.startsWith("If an account") ? "form-success" : "form-error"}>{message}</div>}<button className="primary-button login-button" disabled={busy}>{busy ? "Please wait…" : "Sign in"}<Icon name="arrow" /></button></form>
       <button className="text-button reset-button" onClick={resetPassword} disabled={busy}>Forgot your password?</button><div className="login-foot"><Icon name="lock" /><span>Authorized company users only</span></div></div><div className="login-copyright">© {new Date().getFullYear()} PW Cash Flow · Precise Way Engineering</div></section>
   </div>;
+}
+
+function PayrollConnectDialog({ email, onConnect, onResetPassword, onSignOut }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [resetSent, setResetSent] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true); setMessage("");
+    try { await onConnect(password); }
+    catch (error) { setMessage(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="payroll-connect-title">
+    <div className="modal-heading"><div><span className="eyebrow dark">Taxes · Secure database</span><h2 id="payroll-connect-title">Connect Payroll Access</h2></div></div>
+    <p className="modal-description">Taxes data is stored in the separate payroll database. Enter your current company password once to connect this sign-in.</p>
+    <form className="modal-form" onSubmit={submit}>
+      <label>Company email<input type="email" value={email || ""} readOnly /></label>
+      <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+      {message && <div className="form-error">{message}</div>}
+      {resetSent && <div className="form-success">A payroll password reset email was sent. Set it to match your company sign-in password.</div>}
+      <button type="button" className="text-button" disabled={busy} onClick={async () => {
+        setMessage(""); setResetSent(false);
+        try { await onResetPassword(); setResetSent(true); }
+        catch (error) { setMessage(errorMessage(error)); }
+      }}>Send payroll password reset</button>
+      <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onSignOut}>Sign out</button><button className="primary-button" disabled={busy || !password}>{busy ? "Connecting…" : "Connect Taxes"}</button></div>
+    </form>
+  </section></div>;
 }
 
 function ProvisioningScreen({ message, onSignOut }) {

@@ -1,7 +1,8 @@
 import { getFirestore } from "firebase/firestore";
-import { app } from "./firebase.js";
+import { app, payrollApp } from "./firebase.js";
 
 export const db = getFirestore(app);
+export const payrollDb = getFirestore(payrollApp);
 export {
   addDoc,
   collection,
