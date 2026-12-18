@@ -175,7 +175,7 @@ export default function App() {
   const [role, setRole] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileError, setProfileError] = useState("");
-  const [view, setView] = useState("frequent");
+  const [view, setView] = useState("overview");
   const [category, setCategory] = useState("frequent");
   const [month, setMonth] = useState(monthValue());
   const [colorMode, setColorMode] = useState(() => localStorage.getItem("pwcf-color-mode") || "light");
