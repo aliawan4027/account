@@ -1349,19 +1349,28 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
   const yearPeriods = useMemo(() => taxPeriods.filter((item) => item.financialYear === financialYear)
     .sort((a, b) => taxMonthIndex(financialYear, a.month) - taxMonthIndex(financialYear, b.month) || a.payPeriod.localeCompare(b.payPeriod)), [taxPeriods, financialYear]);
   const yearTotals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, yearPeriods.reduce((sum, period) => sum + Object.values(period.employees || {}).reduce((sub, value) => sub + Number(value?.[key] || 0), 0), 0)]));
+  const latestMonthPayroll = useMemo(() => {
+    const month = yearPeriods.at(-1)?.month || "";
+    const employeesWithPay = new Map();
+    yearPeriods.filter((period) => period.month === month).forEach((period) => Object.entries(period.employees || {}).forEach(([id, values]) => {
+      if (TAX_FIELDS.some(({ key }) => Number(values?.[key] || 0) !== 0)) employeesWithPay.set(id, values);
+    }));
+    return { month, employeesWithPay };
+  }, [yearPeriods]);
+  const latestMonthLabel = latestMonthPayroll.month
+    ? TAX_MONTHS[taxMonthIndex(financialYear, latestMonthPayroll.month)]
+    : "selected FY";
   const displayEmployees = useMemo(() => {
     const activeById = new Map(employees.map((employee) => [employee.id, employee]));
-    const idsWithAmounts = new Set();
     const archived = new Map();
-    yearPeriods.forEach((period) => Object.entries(period.employees || {}).forEach(([id, values]) => {
-      if (!TAX_FIELDS.some(({ key }) => Number(values?.[key] || 0) !== 0)) return;
-      idsWithAmounts.add(id);
+    latestMonthPayroll.employeesWithPay.forEach((values, id) => {
       if (!activeById.has(id) && !archived.has(id)) {
         archived.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
       }
-    }));
-    return [...employees.filter((employee) => idsWithAmounts.has(employee.id)), ...archived.values()];
-  }, [employees, yearPeriods]);
+    });
+    const idsWithPay = latestMonthPayroll.employeesWithPay;
+    return [...employees.filter((employee) => idsWithPay.has(employee.id)), ...archived.values()];
+  }, [employees, latestMonthPayroll]);
   const importEmployees = useMemo(() => {
     const knownIds = new Set(employees.map((employee) => employee.id));
     const archived = new Map();
@@ -1478,14 +1487,14 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
 
   return <>
     <div className="page-heading taxes-page-heading"><div><div className="eyebrow dark">Payroll And Tax</div><h1>Taxes</h1><p>Review payroll by financial year and pay period, with totals for each employee.</p></div><div className="tax-year-picker"><label>Financial year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)}>{availableYears.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label></div></div>
-    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Add one pay period manually or import payroll from the employee wage-summary sheet. Past entries remain available after an employee is removed.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {employees.length} active employees</span>{canEdit && <><button className="secondary-button" onClick={() => setShowImport(true)}><Icon name="download" />Import payroll</button><button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button></>}</div></div>
+    <section className="panel tax-register-panel"><div className="panel-heading tax-register-heading"><div><h2>Pay Periods</h2><p>Add one pay period manually or import payroll from the employee wage-summary sheet. Past entries remain available after an employee is removed.</p></div><div className="panel-actions"><span className="panel-count">{yearPeriods.length} periods · {displayEmployees.length} with pay in {latestMonthLabel}</span>{canEdit && <><button className="secondary-button" onClick={() => setShowImport(true)}><Icon name="download" />Import payroll</button><button className="primary-button" onClick={() => setShowAddPeriod(true)}><Icon name="plus" />Add Pay Period</button></>}</div></div>
       {canEdit && <div className="tax-employee-management"><form className="tax-employee-form" onSubmit={addEmployee}><label>Add Employee<input maxLength={100} value={newEmployeeName} onChange={(event) => setNewEmployeeName(event.target.value)} placeholder="Employee name" /></label><button className="secondary-button" disabled={employeeBusy || !newEmployeeName.trim()}>{employeeBusy ? "Saving…" : "Add Employee"}</button></form><form className="tax-employee-form remove-tax-employee-form" onSubmit={(event) => { event.preventDefault(); removeEmployee(); }}><label>Remove Employee<select value={selectedEmployeeId} onChange={(event) => setSelectedEmployeeId(event.target.value)}><option value="">Choose an employee</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label><button className="secondary-button" disabled={employeeBusy || !selectedEmployeeId}><Icon name="trash" />Remove Employee</button></form>{employeeError && <div className="form-error tax-employee-error">{employeeError}</div>}</div>}
       <div className="table-wrap tax-table-wrap"><table className="tax-payroll-table"><thead><tr><th rowSpan="2">Sr. No.</th><th rowSpan="2">Month</th><th rowSpan="2">Pay Period</th><th className="tax-total-group" colSpan={TAX_FIELDS.length}>Pay Period Totals</th>{displayEmployees.map((employee) => <th key={employee.id} className={`tax-employee-group ${employee.archived ? "tax-archived-employee" : ""}`} colSpan={TAX_FIELDS.length}>{employee.name}{employee.archived ? " · Archived" : ""}</th>)}</tr><tr>{["totals", ...displayEmployees.map((employee) => employee.id)].map((employeeId) => TAX_FIELDS.map((field) => <th key={`${employeeId}-${field.key}`}>{field.label}</th>))}</tr></thead><tbody>{yearPeriods.map((period, index) => {
         const totals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, Object.values(period.employees || {}).reduce((sum, value) => sum + Number(value?.[key] || 0), 0)]));
-        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTH_SHORT[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => <td key={`${employee.id}-${field.key}`}>{CURRENCY.format(Number(period.employees?.[employee.id]?.[field.key] || 0))}</td>))}</tr>;
+        return <tr key={period.id}><td>{index + 1}</td><td>{TAX_MONTH_SHORT[taxMonthIndex(financialYear, period.month)] || period.month}</td><td className="tax-pay-period-cell"><span>{period.payPeriod}</span>{canEdit && <button className="edit-button" aria-label={`Edit ${period.payPeriod}`} onClick={() => setEditingPeriod(period)}><Icon name="edit" /></button>}</td>{TAX_FIELDS.map((field) => <td key={`total-${field.key}`} className="tax-total-cell">{CURRENCY.format(totals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => { const amount = Number(period.employees?.[employee.id]?.[field.key] || 0); return <td key={`${employee.id}-${field.key}`}>{amount === 0 ? "—" : CURRENCY.format(amount)}</td>; }))}</tr>;
       })}{yearPeriods.length > 0 && <tr className="tax-total-row"><td colSpan="3">FY Total</td>{TAX_FIELDS.map((field) => <td key={`year-total-${field.key}`} className="tax-total-cell">{CURRENCY.format(yearTotals[field.key])}</td>)}{displayEmployees.map((employee) => TAX_FIELDS.map((field) => {
         const total = yearPeriods.reduce((sum, period) => sum + Number(period.employees?.[employee.id]?.[field.key] || 0), 0);
-        return <td key={`year-${employee.id}-${field.key}`}>{CURRENCY.format(total)}</td>;
+        return <td key={`year-${employee.id}-${field.key}`}>{total === 0 ? "—" : CURRENCY.format(total)}</td>;
       }))}</tr>}</tbody></table>{yearPeriods.length === 0 && <div className="admin-empty">No pay periods have been entered for FY {financialYear}.</div>}</div>
     </section>
     {showAddPeriod && <TaxPeriodModal financialYear={financialYear} availableYears={availableYears} employees={employees} period={null} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
