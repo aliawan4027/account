@@ -1350,12 +1350,36 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
     .sort((a, b) => taxMonthIndex(financialYear, a.month) - taxMonthIndex(financialYear, b.month) || a.payPeriod.localeCompare(b.payPeriod)), [taxPeriods, financialYear]);
   const yearTotals = Object.fromEntries(TAX_FIELDS.map(({ key }) => [key, yearPeriods.reduce((sum, period) => sum + Object.values(period.employees || {}).reduce((sub, value) => sub + Number(value?.[key] || 0), 0), 0)]));
   const displayEmployees = useMemo(() => {
-    const visible = new Map(employees.map((employee) => [employee.id, employee]));
+    const activeById = new Map(employees.map((employee) => [employee.id, employee]));
+    const idsWithAmounts = new Set();
+    const archived = new Map();
     yearPeriods.forEach((period) => Object.entries(period.employees || {}).forEach(([id, values]) => {
-      if (!visible.has(id)) visible.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
+      if (!TAX_FIELDS.some(({ key }) => Number(values?.[key] || 0) !== 0)) return;
+      idsWithAmounts.add(id);
+      if (!activeById.has(id) && !archived.has(id)) {
+        archived.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
+      }
     }));
-    return [...visible.values()];
+    return [...employees.filter((employee) => idsWithAmounts.has(employee.id)), ...archived.values()];
   }, [employees, yearPeriods]);
+  const importEmployees = useMemo(() => {
+    const knownIds = new Set(employees.map((employee) => employee.id));
+    const archived = new Map();
+    yearPeriods.forEach((period) => Object.entries(period.employees || {}).forEach(([id, values]) => {
+      if (!knownIds.has(id) && !archived.has(id)) {
+        archived.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
+      }
+    }));
+    return [...employees, ...archived.values()];
+  }, [employees, yearPeriods]);
+  const editingEmployees = useMemo(() => {
+    if (!editingPeriod) return [];
+    const visible = new Map(employees.map((employee) => [employee.id, employee]));
+    Object.entries(editingPeriod.employees || {}).forEach(([id, values]) => {
+      if (!visible.has(id)) visible.set(id, { id, name: values?.name || id.replace(/^default_/, "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), archived: true });
+    });
+    return [...visible.values()];
+  }, [employees, editingPeriod]);
 
   async function addEmployee(event) {
     event.preventDefault();
@@ -1465,8 +1489,8 @@ function TaxesPage({ user, canEdit, employees: storedEmployees, taxPeriods, onNo
       }))}</tr>}</tbody></table>{yearPeriods.length === 0 && <div className="admin-empty">No pay periods have been entered for FY {financialYear}.</div>}</div>
     </section>
     {showAddPeriod && <TaxPeriodModal financialYear={financialYear} availableYears={availableYears} employees={employees} period={null} onClose={() => setShowAddPeriod(false)} onSave={(values) => saveTaxPeriod(values, null)} />}
-    {editingPeriod && <TaxPeriodModal financialYear={editingPeriod.financialYear || financialYear} availableYears={availableYears} employees={displayEmployees} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
-    {showImport && <TaxImportModal financialYear={financialYear} availableYears={availableYears} employees={displayEmployees} onClose={() => setShowImport(false)} onImport={importTaxPeriods} />}
+    {editingPeriod && <TaxPeriodModal financialYear={editingPeriod.financialYear || financialYear} availableYears={availableYears} employees={editingEmployees} period={editingPeriod} onClose={() => setEditingPeriod(null)} onSave={(values) => saveTaxPeriod(values, editingPeriod)} />}
+    {showImport && <TaxImportModal financialYear={financialYear} availableYears={availableYears} employees={importEmployees} onClose={() => setShowImport(false)} onImport={importTaxPeriods} />}
   </>;
 }
 
